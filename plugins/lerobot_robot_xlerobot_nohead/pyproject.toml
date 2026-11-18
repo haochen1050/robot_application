@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lerobot_robot_xlerobot_nohead"
+version = "0.1.0"
+description = "XLeRobot without head motors, non-interactive connect (lerobot robot type 'xlerobot_nohead')"
+requires-python = ">=3.10"
+# Installed into the XLeRobot environment, next to lerobot and lerobot_robot_xlerobot.
+dependencies = ["lerobot_robot_xlerobot"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["lerobot_robot_xlerobot_nohead"]

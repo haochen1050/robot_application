@@ -1,0 +1,60 @@
+# Default configuration: EVERYTHING THAT MOVES IS MOCK. Safe to run anywhere.
+# Only command parsing (Ollama + qwen3:8b) is real.
+
+ollama:
+  base_url: http://localhost:11434   # external service; the application never starts it
+  model: qwen3:8b
+  timeout_s: 60
+
+tables:
+  table_A:
+    aliases: ["table a"]
+  table_B:
+    aliases: ["table b"]
+
+objects:
+  cup:
+    aliases: ["cup", "cups", "mug", "mugs"]
+    # Instruction passed to the VLA policy. Where the cups end up is decided by the policy alone.
+    vla_task: "pick up all the cups on the table"
+
+navigation:
+  adapter: mock            # mock | real ('real' is an unimplemented placeholder and fails at startup)
+  ack_timeout_s: 5
+  execution_timeout_s: 300
+  cancel_timeout_s: 10
+  max_response_age_s: 5
+  mock:
+    outbound: success      # success | rejected | failure | no_ack | execution_timeout | stop_unconfirmed
+    return: success        # same choices, for the return leg
+    cancel: confirmed      # confirmed | unconfirmed
+    step_delay_s: 0.5
+    capture_fails: false   # simulate "start pose could not be captured" (goal rejected, no motion)
+    inject_stale: false    # also emit stale responses, which must be ignored
+
+adjustment:
+  adapter: mock            # mock | align_to_table
+  mock:
+    outcome: ready         # ready | fault | stop_unconfirmed
+    duration_s: 0.5
+
+vla:
+  adapter: mock            # mock | lerobot_rollout
+  mock:
+    outcome: completed     # completed | fault | stop_unconfirmed
+    duration_s: 0.5
+
+verification:
+  cups_cleared: simulated  # operator | simulated
+  travel_ready: simulated  # operator | simulated
+  simulated_cups_cleared: "yes"    # yes | no | unknown
+  simulated_travel_ready: "yes"
+
+recovery:
+  return_after_manipulation_failure: false
+
+safety:
+  allow_real_motion: false
+
+log_dir: logs
+runtime_dir: runtime

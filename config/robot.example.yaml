@@ -1,0 +1,75 @@
+# Example for the real robot: real adjustment and real VLA, MOCK navigation.
+#
+# With mock navigation the robot does NOT drive to the table or back. Put it in front of the table by hand
+# first. Adjustment and the VLA rollout then move the real base and arms.
+#
+# Copy this file, fill in every value marked CHECK, and run with:
+#   robot-app --config config/robot.yaml --confirm-real-motion run "Pick up all cups at table B"
+#
+# Nothing in this file has been run on the robot.
+
+ollama:
+  base_url: http://localhost:11434
+  model: qwen3:8b
+
+tables:
+  table_B:
+    aliases: ["table b"]
+    # CHECK: must match the options used for `table_perception.py teach` at this table.
+    adjustment_args: ["--tag-edge-offset", "0.3", "--tag-mount", "vertical", "--tag-height", "0.23"]
+
+objects:
+  cup:
+    aliases: ["cup", "cups", "mug", "mugs"]
+    # CHECK: must be the instruction the checkpoint was fine-tuned with.
+    vla_task: "pick up all the cups on the table"
+
+navigation:
+  adapter: mock            # the navigation repository is not available
+  mock:
+    step_delay_s: 0.5
+
+adjustment:
+  adapter: align_to_table
+  align_to_table:
+    workdir: /home/hche984/determ/XLeRobot/software/examples/table_alignment
+    python: /home/hche984/determ/XLeRobot/.venv/bin/python
+    # CHECK: wheel port and camera. See the adjustment README; prefer /dev/serial/by-id paths.
+    # --no-head: the head (and so the camera) is fixed on this robot, so there is no head pose to capture,
+    # hold or check. Remove it only if the head is motorised again; then run `head_pose.py capture` first.
+    args: ["--axes", "heading,lateral,distance", "--port", "/dev/ttyACM1", "--no-head"]
+    dry_run: false         # true = measure only, base does not move (then vla must be mock)
+    timeout_s: 180
+
+vla:
+  adapter: lerobot_rollout
+  lerobot_rollout:
+    executable: /home/hche984/determ/XLeRobot/.venv/bin/lerobot-rollout
+    workdir: /home/hche984/determ/XLeRobot
+    # CHECK: pi05_base is the generic base model. It is NOT trained for XLeRobot or for cups.
+    # Point this at a checkpoint fine-tuned on XLeRobot cup-picking data before running.
+    policy_path: /home/hche984/determ/robot_application/models/pi05_base
+    # CHECK: ports and cameras, with camera names matching the checkpoint's image features.
+    # xlerobot_nohead (plugins/lerobot_robot_xlerobot_nohead): the stock xlerobot type without the two head
+    # motors, with a connect() that never asks on the keyboard, and with the base held still during the
+    # rollout. To let the policy drive the base add: --robot.lock_base=false
+    # Needs a calibration file: run `lerobot-calibrate --robot.type=xlerobot_nohead ...` once.
+    robot_args:
+      - --robot.type=xlerobot_nohead
+      - --robot.port1=/dev/ttyACM0
+      - --robot.port2=/dev/ttyACM1
+    extra_args: ["--strategy.type=base", "--inference.type=rtc", "--play_sounds=false"]
+    duration_s: 120
+
+verification:
+  cups_cleared: operator   # no repository can tell whether the cups are gone
+  travel_ready: operator   # no repository can stow the arms or tell whether they are stowed
+
+recovery:
+  return_after_manipulation_failure: false
+
+safety:
+  allow_real_motion: true  # also needs --confirm-real-motion on the command line
+
+log_dir: logs
+runtime_dir: runtime

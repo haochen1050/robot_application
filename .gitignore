@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+# Downloaded model weights (14 GB)
+models/
+# Task logs, lock file and the motion-block latch
+logs/
+runtime/
