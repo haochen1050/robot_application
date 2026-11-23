@@ -514,6 +514,26 @@ def test_failure_at_the_table_reports_the_port_left_released(fake):
     assert "WHEEL PORT" in report.summary()
 
 
+@pytest.mark.parametrize("recovery", [False, True])
+def test_ctrl_c_at_the_table_is_reported_with_the_port_left_released(fake, recovery):
+    fake.health_extra = {"bridge_connected": True, "base_port_held": True}
+    config = http_config(fake.url, {"base_handover": True},
+                         recovery={"return_after_manipulation_failure": recovery})
+    rig = rig_for(fake, config=config)
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    rig.orchestrator.adjustment.run = interrupted
+    report = rig.run(PICK)
+    assert not report.success and report.failed_stage == "ADJUST_POSE"
+    assert "interrupted by the operator" in report.reason
+    assert fake.base_requests == ["release"]  # no acquire and no recovery return after an interrupt
+    assert len(fake.post_bodies()) == 1
+    assert report.base_port and "WHEEL PORT" in report.summary()
+    assert report.motion_blocked is None
+
+
 def test_unconfirmed_acquire_does_not_drive_back(fake):
     fake.health_extra = {"bridge_connected": True, "base_port_held": True}
     rig = rig_for(fake, navigation={"base_handover": True})

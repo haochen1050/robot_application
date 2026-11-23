@@ -45,7 +45,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/robot-app doctor                              # configuration, Ollama, adapters
 .venv/bin/robot-app run "Pick up all cups at table B"   # full pipeline, everything mock
 .venv/bin/robot-app run "Go to table A"                 # navigation only
-.venv/bin/python -m pytest                              # 119 tests, no hardware
+.venv/bin/python -m pytest                              # 121 tests, no hardware
 ```
 
 `run` exits 0 on success and 1 on failure. `-v` prints every event, and each task is logged to

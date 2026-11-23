@@ -162,6 +162,8 @@ class Orchestrator:
         self._operation_counter = 0
         # True while navigation has freed the wheel port at our request (navigation.base_handover).
         self._base_released = False
+        # The stage running now, for reporting an operator interrupt (Ctrl-C) against it.
+        self._stage = Stage.START_TASK
         self.last_log: Optional[TaskLog] = None
 
     # ------------------------------------------------------------------ entry point
@@ -185,6 +187,7 @@ class Orchestrator:
             return self._refuse(report, log, f"another task is running ({self.slot.owner or 'in another process'}); one task at a time")
 
         self._base_released = False
+        self._stage = Stage.START_TASK
         try:
             self._record(report, log, Stage.START_TASK, "ok", "robot reserved for this task")
             self._check_navigation(command.table_id, report, log)
@@ -199,6 +202,12 @@ class Orchestrator:
             report.failed_stage = failure.stage.value
             report.reason = failure.reason
             self._record(report, log, failure.stage, "failed", failure.reason, failure.simulated)
+        except KeyboardInterrupt:
+            # Ctrl-C outside a navigation leg or a real subprocess (those handle it themselves: the leg is
+            # cancelled, the script is stopped). No automatic recovery: the operator asked to stop.
+            report.failed_stage = self._stage.value
+            report.reason = "interrupted by the operator (Ctrl-C)"
+            self._record(report, log, self._stage, "failed", report.reason)
         finally:
             blocked = self.block.get()
             if blocked is not None:
@@ -248,6 +257,7 @@ class Orchestrator:
 
     def _check_navigation(self, table_id: str, report: TaskReport, log: TaskLog) -> None:
         """Before any goal: navigation ready, in the expected mode, and the destination region known."""
+        self._stage = Stage.CHECK_NAVIGATION
         readiness = self.navigation.readiness()
         expected = self.config.navigation.expected_execution_mode.value
         region = self.config.navigation_region(table_id)
@@ -284,6 +294,7 @@ class Orchestrator:
     def _navigate(self, stage: Stage, request: NavigationRequest, log: TaskLog,
                   start: Optional[StartReference] = None) -> NavOutcome:
         """Run one navigation operation. Returns only when the robot is ready for handover; otherwise raises."""
+        self._stage = stage
         client = self._client(log)
         try:
             outcome = client.execute(request)
@@ -355,6 +366,7 @@ class Orchestrator:
             self._release_base(report, log)
 
         # 5. Pose adjustment. The adapter returns only once the controller has exited.
+        self._stage = Stage.ADJUST_POSE
         log.event("adjustment_started", {"table": command.table_id, "adapter": self.adjustment.describe()})
         adjusted = self.adjustment.run(task_id, command.table_id, table_args)
         log.event("adjustment_finished", {"ready": adjusted.ready, "stopped": adjusted.stopped, "reason": adjusted.reason,
@@ -373,6 +385,7 @@ class Orchestrator:
                      "adjustment controller exited with the base stopped at the taught pose", adjusted.simulated)
 
         # 7. VLA rollout.
+        self._stage = Stage.VLA_PICK
         log.event("vla_started", {"instruction": instruction, "adapter": self.vla.describe()})
         rollout = self.vla.run(task_id, instruction)
         log.event("vla_finished", {"completed": rollout.completed, "stopped": rollout.stopped, "reason": rollout.reason,
@@ -386,6 +399,7 @@ class Orchestrator:
                      f"{rollout.reason} (rollout completion only; clearing is checked next)", rollout.simulated)
 
         # 8. Clearing is a separate question from the rollout finishing.
+        self._stage = Stage.VERIFY_CLEARED
         cleared = self.cleared_operator.confirm(
             f"The policy rollout has finished. Are ALL {command.object}s cleared from {command.table_id}?"
         )
@@ -402,6 +416,7 @@ class Orchestrator:
         self._confirm_travel_ready(report, log)
 
     def _confirm_travel_ready(self, report: TaskReport, log: TaskLog) -> None:
+        self._stage = Stage.PREPARE_FOR_TRAVEL
         preparation = self.vla.prepare_for_travel()
         log.event("travel_preparation", {"performed": preparation.performed, "note": preparation.note})
         if preparation.performed is False:
@@ -418,6 +433,7 @@ class Orchestrator:
                      self.travel_operator.simulated)
 
     def _release_base(self, report: TaskReport, log: TaskLog) -> None:
+        self._stage = Stage.RELEASE_BASE
         result = self.navigation.release_base()
         log.event("base_release", {"ok": result.ok, "port_held": result.port_held, "reason": result.reason})
         if result.port_held is False:
@@ -429,6 +445,7 @@ class Orchestrator:
                      self.navigation.is_mock)
 
     def _acquire_base(self, report: TaskReport, log: TaskLog) -> None:
+        self._stage = Stage.ACQUIRE_BASE
         result = self.navigation.acquire_base()
         log.event("base_acquire", {"ok": result.ok, "port_held": result.port_held, "reason": result.reason})
         if result.port_held is True:
