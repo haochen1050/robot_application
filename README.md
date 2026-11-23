@@ -45,7 +45,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/robot-app doctor                              # configuration, Ollama, adapters
 .venv/bin/robot-app run "Pick up all cups at table B"   # full pipeline, everything mock
 .venv/bin/robot-app run "Go to table A"                 # navigation only
-.venv/bin/python -m pytest                              # 117 tests, no hardware
+.venv/bin/python -m pytest                              # 119 tests, no hardware
 ```
 
 `run` exits 0 on success and 1 on failure. `-v` prints every event, and each task is logged to
@@ -57,6 +57,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 | --- | --- | --- | --- |
 | `config/default.yaml` | Mock | Mock | No |
 | `config/vln_sim.yaml` | VLN service, `simulation` mode | Mock | No, as long as the robot is disarmed in the room-map UI |
+| `config/vln_sim_handover.yaml` | VLN service, `simulation` mode, with `base_handover` | Mock | No, with ARM off. Frees and retakes the real wheel port. Needs room-map `feature/robot-app-integration` and the bridge |
 | `config/adjust_bench.yaml` | Mock (robot placed at table B by hand) | Real alignment, mock VLA | Yes, the base. Needs `--confirm-real-motion` |
 | `config/robot.example.yaml` | Mock (robot placed at the table by hand) | Real | Yes. Never run. Needs both real-motion switches |
 
@@ -171,6 +172,26 @@ If the virtual robot gets stuck (it keeps switching between planning and moving)
 can be reset: `stop_roommap.sh` then `start_roommap.sh` puts it back at its start position. Or drive it to open
 floor with the DRIVE controls in the dashboard. On 2026-11-19 it stuck every time on the way to the computer table,
 next to a round obstacle; try table A first.
+
+### 2a+. Wheel-port handover, ARM off
+
+Needs room-map on `feature/robot-app-integration` and the bridge running. Navigation drives the virtual robot; at
+the table the application asks the bridge to free the wheel port and takes it back before the return. The mock
+adjustment lasts 20 s, so `fuser /dev/ttyACM0` can be checked while the port is free (it should print nothing).
+
+```bash
+cd ~/determ/room-map-v1.0.0
+./stop_bridge.sh; ./stop_roommap.sh
+git checkout feature/robot-app-integration
+./start_roommap.sh
+./start_bridge.sh                                              # second terminal
+cd ~/determ/robot_application
+.venv/bin/robot-app --config config/vln_sim_handover.yaml doctor    # base handover must be [ok]
+.venv/bin/robot-app --config config/vln_sim_handover.yaml -v run "Pick up all cups at table A"
+```
+
+Expected stages: `NAVIGATE_TO_TABLE`, `RELEASE_BASE`, the table stages, `ACQUIRE_BASE`, `RETURN_TO_START`. Return
+to v1.1.0 the same way with `git checkout feature/vln-navigation-api`.
 
 ### 2b. Real table alignment, robot placed by hand
 

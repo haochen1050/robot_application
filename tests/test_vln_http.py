@@ -483,6 +483,7 @@ def test_physical_check_passes_with_live_tracking_and_the_wheel_port(fake):
 
 
 def test_base_handover_releases_at_the_table_and_acquires_before_returning(fake):
+    fake.health_extra = {"bridge_connected": True, "base_port_held": True}
     rig = rig_for(fake, navigation={"base_handover": True})
     report = rig.run(PICK)
     assert report.success, report.summary()
@@ -493,6 +494,7 @@ def test_base_handover_releases_at_the_table_and_acquires_before_returning(fake)
 
 
 def test_unconfirmed_release_stops_before_the_adjustment(fake):
+    fake.health_extra = {"bridge_connected": True, "base_port_held": True}
     fake.base_obey = False
     rig = rig_for(fake, navigation={"base_handover": True})
     report = rig.run(PICK)
@@ -503,6 +505,7 @@ def test_unconfirmed_release_stops_before_the_adjustment(fake):
 
 
 def test_failure_at_the_table_reports_the_port_left_released(fake):
+    fake.health_extra = {"bridge_connected": True, "base_port_held": True}
     rig = rig_for(fake, navigation={"base_handover": True}, vla="fault")
     report = rig.run(PICK)
     assert not report.success and report.failed_stage == "VLA_PICK"
@@ -512,6 +515,7 @@ def test_failure_at_the_table_reports_the_port_left_released(fake):
 
 
 def test_unconfirmed_acquire_does_not_drive_back(fake):
+    fake.health_extra = {"bridge_connected": True, "base_port_held": True}
     rig = rig_for(fake, navigation={"base_handover": True})
     original = rig.orchestrator.navigation.acquire_base
 
@@ -524,6 +528,16 @@ def test_unconfirmed_acquire_does_not_drive_back(fake):
     assert not report.success and report.failed_stage == "ACQUIRE_BASE"
     assert len(fake.post_bodies()) == 1  # the outbound goal only; no return goal was sent
     assert report.base_port is not None
+
+
+@pytest.mark.parametrize("health", [{}, {"bridge_connected": False, "base_port_held": False}])
+def test_base_handover_is_refused_before_driving_when_the_service_cannot_do_it(fake, health):
+    fake.health_extra = health  # {}: a v1.1.0 service without the handover endpoints
+    rig = rig_for(fake, navigation={"base_handover": True})
+    report = rig.run(PICK)
+    assert not report.success and report.failed_stage == "CHECK_NAVIGATION"
+    assert "base_handover" in report.reason
+    assert fake.post_bodies() == [] and fake.base_requests == []
 
 
 def test_physical_with_real_stages_requires_base_handover():

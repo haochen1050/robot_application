@@ -259,6 +259,11 @@ class Orchestrator:
             problems.append("navigation is not ready" if readiness.ready is False else "navigation readiness is unknown")
         if readiness.execution_mode != expected:
             problems.append(f"navigation execution mode is {readiness.execution_mode or 'unknown'}, expected {expected}")
+        if self.config.navigation.base_handover and expected != "physical" and readiness.base_port_held is not True:
+            # Found out now rather than at RELEASE_BASE, after driving to the table.
+            problems.append("navigation.base_handover is on but the bridge does not hold the wheel port "
+                            f"(base_port_held: {readiness.base_port_held}); it needs room-map "
+                            "feature/robot-app-integration and a running bridge")
         if expected == "physical":
             # The service's own readiness covers these too; checked here so an older service that does not
             # report them is refused rather than trusted.

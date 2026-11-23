@@ -1,0 +1,79 @@
+# Wheel-port handover test, with ARM OFF. Needs room-map on branch feature/robot-app-integration and the
+# bridge running (start_bridge.sh).
+#
+# Same as vln_sim.yaml (navigation drives the VIRTUAL robot, adjustment and VLA are mock), plus
+# navigation.base_handover: after the outbound leg the application asks navigation to free the wheel port
+# (RELEASE_BASE: the bridge stops the wheels and closes /dev/ttyACM0), and before the return it takes it back
+# (ACQUIRE_BASE). The real base never moves: ARM stays off for the whole run.
+#
+# The mock adjustment lasts 20 s, time to check that the port is free while the "robot is at the table":
+#   fuser /dev/ttyACM0            # expect no output during ADJUST_POSE
+#
+#   .venv/bin/robot-app --config config/vln_sim_handover.yaml doctor   # read-only; base_port_held must be true
+#   .venv/bin/robot-app --config config/vln_sim_handover.yaml -v run "Pick up all cups at table A"
+
+ollama:
+  base_url: http://localhost:11434
+  model: qwen3:8b
+  timeout_s: 60
+
+tables:
+  # CHECK with the navigation developer which region is which table. The mapping below is an assumption.
+  table_A:
+    aliases: ["table a"]
+    navigation_region: coffee_table
+  table_B:
+    aliases: ["table b"]
+    navigation_region: computer_table
+
+objects:
+  cup:
+    aliases: ["cup", "cups", "mug", "mugs"]
+    vla_task: "pick up all the cups on the table"
+
+navigation:
+  adapter: http
+  # The run is refused (CHECK_NAVIGATION) unless GET /health reports this mode, and any operation the service
+  # runs in another mode is cancelled.
+  expected_execution_mode: simulation
+  # Release the wheel port at the table, take it back before returning.
+  base_handover: true
+  ack_timeout_s: 5
+  execution_timeout_s: 300     # deadline for one leg, from acceptance to final result
+  cancel_timeout_s: 10
+  max_response_age_s: 5        # needs the service clock and this machine's clock within this margin
+  http:
+    base_url: http://localhost:8000/api/v1   # already includes /api/v1
+    poll_interval_s: 0.5
+    request_timeout_s: 5
+    submit_retries: 2          # same operation_id and identical body on every retry
+    connection_loss_timeout_s: 10
+    request_mode: expected     # expected | auto. 'expected' sends "simulation": the service refuses the goal
+                               # without moving if the robot is armed (physical) instead of driving it.
+
+adjustment:
+  adapter: mock
+  mock:
+    outcome: ready
+    duration_s: 20             # time to run `fuser /dev/ttyACM0` while the port is released
+
+vla:
+  adapter: mock
+  mock:
+    outcome: completed
+    duration_s: 0.5
+
+verification:
+  cups_cleared: simulated
+  travel_ready: simulated
+  simulated_cups_cleared: "yes"
+  simulated_travel_ready: "yes"
+
+recovery:
+  return_after_manipulation_failure: false
+
+safety:
+  allow_real_motion: false
+
+log_dir: logs
+runtime_dir: runtime

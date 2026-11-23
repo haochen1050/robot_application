@@ -182,7 +182,11 @@ def _doctor_navigation(config: AppConfig, line) -> None:
         # Required only for physical navigation; informational otherwise.
         line(value is True or expected != "physical", f"{name}: {shown}")
     if nav.base_handover:
-        line(True, "base handover on: the wheel port is released at the table and acquired before returning")
+        line(readiness.base_port_held is True,
+             "base handover on: the wheel port is released at the table and acquired before returning"
+             + ("" if readiness.base_port_held is True else
+                " - NOT POSSIBLE: the bridge must hold the port (needs room-map feature/robot-app-integration "
+                "and start_bridge.sh)"))
     for table_id in config.tables:
         region = config.navigation_region(table_id)
         found = readiness.regions is not None and region in readiness.regions

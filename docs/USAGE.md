@@ -288,7 +288,7 @@ the script, which stops the base. With `--retries`, only the last attempt's resu
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest              # 117 tests, about 40 s, no hardware
+.venv/bin/python -m pytest              # 119 tests, about 45 s, no hardware
 .venv/bin/python -m pytest -m "not ollama"   # skip the one test that calls the real Ollama server
 ```
 

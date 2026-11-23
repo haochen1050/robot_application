@@ -170,7 +170,12 @@ Made on 2026-11-23 in `~/determ/room-map-v1.0.0`, committed as `409ad06` on the 
 The application side uses them when `navigation.base_handover: true`: stages `RELEASE_BASE` after the outbound
 leg and `ACQUIRE_BASE` before the return, and a physical `CHECK_NAVIGATION` that needs `tracking_live` and
 `base_port_held` to be true. A physical run with a real adjustment or VLA is refused at load time without
-`base_handover`.
+`base_handover`. With `base_handover` on, `CHECK_NAVIGATION` also needs `base_port_held: true` in simulation mode,
+so a v1.1.0 service is refused before any goal. `config/vln_sim_handover.yaml` tests the handover with ARM off.
+
+Checked by hand on the robot computer on 2026-11-23, branch deployed, ARM off: `/health` reported the bridge
+holding the port; `POST /base/release` answered `ok` and `fuser /dev/ttyACM0` showed no holder; `POST
+/base/acquire` answered `ok` and the port was held again. On v1.1.0 both routes answer 404.
 
 Deploying needs both processes restarted together. A new server with an old bridge never gets a port status, so
 `base_port_held` stays unknown and physical navigation is never ready. An old server with a new bridge ignores
@@ -293,7 +298,7 @@ is. When a fine-tuned checkpoint exists, its training data decides the placement
 
 ## Test results
 
-`.venv/bin/python -m pytest`: **117 passed** in about 40 s (Python 3.12, 2026-11-23). One runs the 10 tests of the
+`.venv/bin/python -m pytest`: **119 passed** in about 45 s (Python 3.12, 2026-11-23). One runs the 10 tests of the
 head-less robot plugin inside the XLeRobot environment. One calls the real Ollama server and is skipped if it is
 not available. Four run the real room-map `web/nav_api.py` and are skipped if room-map or its `.venv` is missing.
 
