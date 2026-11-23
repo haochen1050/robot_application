@@ -1,4 +1,4 @@
-"""Test helpers. Everything here is mock: no test touches a robot, a camera or a serial port."""
+"""Test helpers. No test touches a robot, a camera, a serial port or the deployed navigation service."""
 
 from __future__ import annotations
 
@@ -29,12 +29,25 @@ def make_config(**overrides) -> AppConfig:
     return AppConfig.model_validate(data)
 
 
+def http_config(base_url: str, navigation: Optional[dict] = None, http: Optional[dict] = None, **overrides) -> AppConfig:
+    """The HTTP adapter against a local fake service, with timeouts short enough for tests."""
+    nav = {
+        "adapter": "http", "ack_timeout_s": 1, "execution_timeout_s": 3, "cancel_timeout_s": 0.5, "max_response_age_s": 5,
+        "http": {"base_url": base_url, "poll_interval_s": 0.02, "request_timeout_s": 0.5, "submit_retries": 2,
+                 "connection_loss_timeout_s": 0.4, **(http or {})},
+        **(navigation or {}),
+    }
+    tables = {"table_A": {"aliases": ["table a"], "navigation_region": "coffee_table"},
+              "table_B": {"aliases": ["table b"], "navigation_region": "computer_table"}}
+    return make_config(navigation=nav, tables=overrides.pop("tables", tables), **overrides)
+
+
 class Rig:
     """An orchestrator wired to mocks, with one shared list recording the order things were called in."""
 
     def __init__(self, outbound="success", return_="success", cancel="confirmed", adjustment="ready", vla="completed",
                  cleared: Optional[bool] = True, travel_ready: Optional[bool] = True, config: Optional[AppConfig] = None,
-                 capture_fails=False, inject_stale=False):
+                 capture_fails=False, inject_stale=False, nav_ready=True, navigation=None):
         self.calls: list[str] = []
         rig = self
 
@@ -71,8 +84,12 @@ class Rig:
                 return super().confirm(question)
 
         self.config = config or make_config()
-        self.nav = Nav(outbound=outbound, return_=return_, cancel=cancel, step_delay_s=0.01,
-                       capture_fails=capture_fails, inject_stale=inject_stale)
+        # Any adapter can be plugged in; by default the mock, listing the configured tables as its regions.
+        self.nav = navigation or Nav(
+            outbound=outbound, return_=return_, cancel=cancel, step_delay_s=0.01, capture_fails=capture_fails,
+            inject_stale=inject_stale, ready=nav_ready,
+            regions=[self.config.navigation_region(table_id) for table_id in self.config.tables],
+        )
         self.adjust = Adjust(MockAdjustmentConfig(outcome=adjustment, duration_s=0))
         self.vla = Vla(MockVlaConfig(outcome=vla, duration_s=0))
         self.cleared = Asked("ask_cleared", cleared)

@@ -4,7 +4,7 @@
   robot-app run --json '{"intent": "navigate", "table_id": "table_B"}'
   robot-app parse "Go to table A"            # parse and validate only, nothing runs
   robot-app shell                            # one command per line
-  robot-app doctor                           # check configuration, Ollama and the adapters
+  robot-app doctor                           # check configuration, Ollama, navigation and the adapters
   robot-app status | clear-motion-block
 """
 
@@ -18,11 +18,10 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .app import RealMotionNotConfirmedError, RobotApplication
+from .app import RealMotionNotConfirmedError, RobotApplication, build_navigation
 from .commands import COMMAND_ADAPTER
 from .config import AppConfig, find_default_config, load_config
 from .interlock import MotionBlock
-from .navigation import NavigationNotConfiguredError
 from .ollama_client import OllamaClient, OllamaError
 from .parser import ParseError, TaskParser
 from .validation import validate
@@ -41,7 +40,7 @@ def _load(args) -> AppConfig:
 def _build(args, config: AppConfig) -> RobotApplication:
     try:
         return RobotApplication(config, confirm_real_motion=args.confirm_real_motion)
-    except (NavigationNotConfiguredError, RealMotionNotConfirmedError) as e:
+    except RealMotionNotConfirmedError as e:
         raise SystemExit(f"Cannot start: {e}")
 
 
@@ -127,10 +126,7 @@ def cmd_doctor(args) -> int:
     except OllamaError as e:
         line(False, str(e))
     print("Navigation")
-    if config.navigation.adapter == "mock":
-        line(True, "MOCK adapter selected (the navigation repository is not available)")
-    else:
-        line(False, "adapter 'real' selected, but it is an unimplemented placeholder")
+    _doctor_navigation(config, line)
 
     # The real adapters are always checked, so this also shows what is missing before switching to them.
     from .adapters import AlignToTableAdapter, LerobotRolloutAdapter
@@ -154,6 +150,43 @@ def cmd_doctor(args) -> int:
     print("Motion block")
     line(blocked is None, "not set" if blocked is None else f"SET by {blocked.get('task_id')}: {blocked.get('reason')}")
     return 1 if problems else 0
+
+
+def _doctor_navigation(config: AppConfig, line) -> None:
+    """Read-only: the HTTP adapter's readiness query is GET /health and GET /regions, nothing else."""
+    nav = config.navigation
+    expected = nav.expected_execution_mode.value
+    if nav.adapter == "mock":
+        line(True, "MOCK adapter selected (simulated; no navigation service is contacted)")
+    else:
+        motion = " [REAL MOTION]" if config.navigation_moves_robot else ""
+        line(True, f"HTTP adapter: {nav.http.base_url}; expected execution mode {expected}{motion}; "
+                   f"goals request execution_mode '{nav.request_execution_mode}'")
+    adapter = build_navigation(config)
+    try:
+        readiness = adapter.readiness()
+    finally:
+        adapter.close()
+    reason = f" ({readiness.reason})" if readiness.reason else ""
+    ready = "unknown" if readiness.ready is None else str(readiness.ready).lower()
+    line(readiness.ready is True, f"ready: {ready}{reason}")
+    line(readiness.execution_mode == expected,
+         f"effective execution mode: {readiness.execution_mode or 'unknown'} (expected {expected})")
+    if readiness.regions is None:
+        line(False, "regions: unknown")
+    else:
+        line(True, f"regions: {', '.join(readiness.regions) or 'none'}")
+    for name in ("tracking_live", "bridge_connected", "base_port_held"):
+        value = getattr(readiness, name)
+        shown = "not reported" if value is None else str(value).lower()
+        # Required only for physical navigation; informational otherwise.
+        line(value is True or expected != "physical", f"{name}: {shown}")
+    if nav.base_handover:
+        line(True, "base handover on: the wheel port is released at the table and acquired before returning")
+    for table_id in config.tables:
+        region = config.navigation_region(table_id)
+        found = readiness.regions is not None and region in readiness.regions
+        line(found, f"{table_id} -> region '{region}': {'found' if found else 'NOT FOUND'}")
 
 
 def cmd_status(args) -> int:
@@ -206,6 +239,8 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logs one line per request; with a poll every 0.5 s that buries the task events.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     return args.func(args)
 
 

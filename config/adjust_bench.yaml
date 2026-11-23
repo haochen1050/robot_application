@@ -1,0 +1,60 @@
+# Bench test of the REAL table alignment through the application. Nothing else is real.
+#
+# Navigation is MOCK: put the robot in front of table B by hand (roughly where navigation would leave it).
+# The alignment script then moves the real base in short pulses, and may rotate it to search for the tag.
+# The VLA is MOCK. Both operator checks are asked on the terminal.
+#
+#   .venv/bin/robot-app --config config/adjust_bench.yaml doctor
+#   # measure only, base does not move: set adjustment.align_to_table.dry_run: true, then
+#   .venv/bin/robot-app --config config/adjust_bench.yaml --confirm-real-motion run "Pick up all cups at table B"
+#
+# Keep a hand on the base power cutoff. Ctrl-C stops the alignment (SIGTERM, the script stops the base).
+
+ollama:
+  base_url: http://localhost:11434
+  model: qwen3:8b
+
+tables:
+  table_B:
+    aliases: ["table b"]
+    adjustment_args: ["--tag-mount", "cube", "--tag-edge-offset", "0.3",
+                      "--table-radius", "0.3", "--keepout-radius", "0.5"]
+
+objects:
+  cup:
+    aliases: ["cup", "cups", "mug", "mugs"]
+    vla_task: "pick up all the cups on the table"
+
+navigation:
+  adapter: mock            # the robot is placed at the table by hand; nothing drives it there
+  expected_execution_mode: simulation
+  mock:
+    step_delay_s: 0.2
+
+adjustment:
+  adapter: align_to_table
+  align_to_table:
+    workdir: /home/hche984/determ/XLeRobot/software/examples/table_alignment
+    python: /home/hche984/determ/XLeRobot/.venv/bin/python
+    args: ["--camera", "/dev/video0", "--size", "1280x720", "--fourcc", "MJPG",
+           "--port", "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14114980-if00",
+           "--no-head", "--axes", "distance,heading,lateral", "--search-direction", "cw", "--retries", "3"]
+    dry_run: false
+    timeout_s: 240         # four attempts of up to about a minute each
+
+vla:
+  adapter: mock
+
+verification:
+  cups_cleared: operator
+  travel_ready: operator
+
+recovery:
+  return_after_manipulation_failure: false
+
+safety:
+  allow_real_motion: true                              # also needs --confirm-real-motion on the command line
+  allow_real_stages_without_navigation_motion: true    # bench override: mock navigation, robot placed by hand
+
+log_dir: logs
+runtime_dir: runtime

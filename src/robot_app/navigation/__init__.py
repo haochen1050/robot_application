@@ -1,8 +1,16 @@
-from .base import NavigationAdapter, NavigationError, NavigationNotConfiguredError
+from .base import (
+    BaseHandover,
+    NavigationAdapter,
+    NavigationConnectionLostError,
+    NavigationError,
+    NavigationSubmitUncertainError,
+    NavReadiness,
+)
 from .client import CancelOutcome, NavigationClient, NavOutcome, NavOutcomeKind, NavTimeouts
 from .contract import (
     CancelRequest,
     ExecutionFeedback,
+    ExecutionMode,
     FinalResult,
     GoalAck,
     MalformedResponseError,
@@ -14,28 +22,32 @@ from .contract import (
     parse_response,
 )
 from .mock import MockCancel, MockNavigationAdapter, MockScenario
-from .real import RealNavigationAdapter
+from .real import HttpNavigationAdapter
 
 __all__ = [
+    "BaseHandover",
     "CancelOutcome",
     "CancelRequest",
     "ExecutionFeedback",
+    "ExecutionMode",
     "FinalResult",
     "GoalAck",
+    "HttpNavigationAdapter",
     "MalformedResponseError",
     "MockCancel",
     "MockNavigationAdapter",
     "MockScenario",
     "NavOutcome",
     "NavOutcomeKind",
+    "NavReadiness",
     "NavResponse",
     "NavTimeouts",
     "NavigationAdapter",
     "NavigationClient",
+    "NavigationConnectionLostError",
     "NavigationError",
-    "NavigationNotConfiguredError",
+    "NavigationSubmitUncertainError",
     "NavigationRequest",
-    "RealNavigationAdapter",
     "StartReference",
     "TargetType",
     "TerminalStatus",

@@ -1,0 +1,72 @@
+# Supervised simulation integration with the VLN navigation service (room-map, web/nav_api.py).
+#
+# Navigation is REAL SOFTWARE in SIMULATION mode: the service plans and drives its VIRTUAL robot. The real base
+# must not move: the operator keeps the robot DISARMED in the room-map UI for the whole run. Adjustment, VLA
+# and both verification checks are mock/simulated. See docs/USAGE.md, "Supervised simulation integration run".
+#
+#   .venv/bin/robot-app --config config/vln_sim.yaml doctor           # read-only: GET /health, GET /regions
+#   .venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to table B"
+
+ollama:
+  base_url: http://localhost:11434
+  model: qwen3:8b
+  timeout_s: 60
+
+tables:
+  # CHECK with the navigation developer which region is which table. The mapping below is an assumption.
+  table_A:
+    aliases: ["table a"]
+    navigation_region: coffee_table
+  table_B:
+    aliases: ["table b"]
+    navigation_region: computer_table
+
+objects:
+  cup:
+    aliases: ["cup", "cups", "mug", "mugs"]
+    vla_task: "pick up all the cups on the table"
+
+navigation:
+  adapter: http
+  # The run is refused (CHECK_NAVIGATION) unless GET /health reports this mode, and any operation the service
+  # runs in another mode is cancelled.
+  expected_execution_mode: simulation
+  ack_timeout_s: 5
+  execution_timeout_s: 300     # deadline for one leg, from acceptance to final result
+  cancel_timeout_s: 10
+  max_response_age_s: 5        # needs the service clock and this machine's clock within this margin
+  http:
+    base_url: http://localhost:8000/api/v1   # already includes /api/v1
+    poll_interval_s: 0.5
+    request_timeout_s: 5
+    submit_retries: 2          # same operation_id and identical body on every retry
+    connection_loss_timeout_s: 10
+    request_mode: expected     # expected | auto. 'expected' sends "simulation": the service refuses the goal
+                               # without moving if the robot is armed (physical) instead of driving it.
+
+adjustment:
+  adapter: mock
+  mock:
+    outcome: ready
+    duration_s: 0.5
+
+vla:
+  adapter: mock
+  mock:
+    outcome: completed
+    duration_s: 0.5
+
+verification:
+  cups_cleared: simulated
+  travel_ready: simulated
+  simulated_cups_cleared: "yes"
+  simulated_travel_ready: "yes"
+
+recovery:
+  return_after_manipulation_failure: false
+
+safety:
+  allow_real_motion: false
+
+log_dir: logs
+runtime_dir: runtime

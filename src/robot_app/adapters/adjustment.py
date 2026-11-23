@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import abc
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -75,6 +76,45 @@ class MockAdjustmentAdapter(AdjustmentAdapter):
         return False
 
 
+def port_holders(port: str) -> list[str]:
+    """Other processes that have the serial device ``port`` open, as "pid command" strings.
+
+    Read from /proc, so it sees every process this user may inspect. The room-map base bridge holds the wheel
+    port for as long as it runs and writes zero velocities to the wheels many times a second, even while
+    disarmed; the alignment's pulses would be overridden.
+    """
+    try:
+        device = os.path.realpath(port)
+    except OSError:
+        return []
+    holders = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if int(pid) == os.getpid():
+            continue
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{pid}/fd/{fd}") == device:
+                    cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+                    holders.append(f"{pid} {cmd.strip()[:120]}")
+                    break
+            except OSError:
+                continue
+    return holders
+
+
+def _option(args: list[str], name: str) -> Optional[str]:
+    for i, arg in enumerate(args):
+        if arg == name and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(name + "="):
+            return arg.split("=", 1)[1]
+    return None
+
+
 class AlignToTableAdapter(AdjustmentAdapter):
     """Wraps ``python align_to_table.py ... --yes`` from the adjustment repository.
 
@@ -101,7 +141,19 @@ class AlignToTableAdapter(AdjustmentAdapter):
             problems.append(f"adjustment script not found: {workdir / self.config.script}")
         if not Path(self.config.python).is_file():
             problems.append(f"adjustment Python not found: {self.config.python}")
+        if not self.config.dry_run and (busy := self._wheel_port_busy()):
+            problems.append(busy)
         return problems
+
+    def _wheel_port_busy(self) -> Optional[str]:
+        port = _option(self.config.args, "--port")
+        if port is None:
+            return None
+        holders = port_holders(port)
+        if not holders:
+            return None
+        return (f"wheel port {port} is in use by another program ({'; '.join(holders)}). Only one program may "
+                "drive the wheels: stop the room-map base bridge (stop_bridge.sh) before a real alignment")
 
     def command(self, table_args: list[str]) -> list[str]:
         command = [self.config.python, self.config.script, *self.config.args, *table_args, "--yes"]
@@ -110,6 +162,9 @@ class AlignToTableAdapter(AdjustmentAdapter):
         return command
 
     def run(self, task_id: str, table_id: str, table_args: list[str]) -> AdjustmentResult:
+        if not self.config.dry_run and (busy := self._wheel_port_busy()):
+            # Refused before the script starts: nothing has moved.
+            return AdjustmentResult(False, True, busy, details={"dry_run": False})
         self._process = ManagedProcess(
             self.command(table_args), self.config.workdir, self.config.timeout_s, self.config.stop_grace_s,
             output_path=self.log_dir / f"{task_id}_adjustment.log",
@@ -124,10 +179,12 @@ class AlignToTableAdapter(AdjustmentAdapter):
     # ------------------------------------------------------------------ reading the result
 
     def _summary(self, result: ProcessResult) -> Optional[dict]:
-        match = re.search(r"^Log: (.+)$", result.output, re.MULTILINE)
-        if not match:
+        # With --retries every attempt prints its own "Log:" line. The last one is the attempt the exit code
+        # belongs to; an earlier one is a faulted attempt that was retried.
+        matches = re.findall(r"^Log: (.+)$", result.output, re.MULTILINE)
+        if not matches:
             return None
-        path = Path(match.group(1).strip())
+        path = Path(matches[-1].strip())
         if not path.is_absolute():
             path = Path(self.config.workdir) / path
         try:
@@ -175,8 +232,16 @@ class AlignToTableAdapter(AdjustmentAdapter):
         # Exit 0 or 1 without a crash: the script either never opened the wheel bus or confirmed its final stop.
         if self.config.dry_run:
             if result.exit_code == 0 and "Dry run: no motion." in result.output:
+                measured = next((l.strip() for l in result.output.splitlines() if l.startswith("Current error:")), None)
+                if measured is None:
+                    # The script exits 0 in dry-run even when it saw no usable tag. That is not a measurement.
+                    return AdjustmentResult(
+                        False, True,
+                        f"dry-run could not measure the table pose (base NOT moved): {result.tail(2)}",
+                        simulated=True, details=details,
+                    )
                 return AdjustmentResult(
-                    True, True, "dry-run only: pose measured, base NOT moved, alignment NOT performed",
+                    True, True, f"dry-run only: {measured} Base NOT moved, alignment NOT performed",
                     simulated=True, details=details,
                 )
             return AdjustmentResult(False, True, f"adjustment dry-run failed: {result.tail(3)}", details=details)

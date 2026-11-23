@@ -1,8 +1,9 @@
 """Mock navigation. SIMULATED: nothing here talks to a robot or to a navigation stack.
 
-It implements the same NavigationAdapter interface the real adapter will, and plays back one configured
-scenario per leg (outbound, return) plus one cancel behaviour. It also simulates the proposed
-start-reference behaviour: capture before moving on the outbound goal, reuse on the return goal.
+It implements the same NavigationAdapter interface as the HTTP adapter, and plays back one configured
+scenario per leg (outbound, return) plus one cancel behaviour. It also simulates the start-reference
+behaviour: capture before moving on the outbound goal, reuse on the return goal. Every response reports
+execution mode ``simulation``.
 """
 
 from __future__ import annotations
@@ -13,12 +14,13 @@ import time
 import uuid
 from datetime import timedelta
 from enum import Enum
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
-from .base import NavigationAdapter
+from .base import BaseHandover, NavigationAdapter, NavReadiness
 from .contract import (
     CancelRequest,
     ExecutionFeedback,
+    ExecutionMode,
     FinalResult,
     GoalAck,
     NavigationRequest,
@@ -47,6 +49,8 @@ class MockCancel(str, Enum):
 
 ResponseFactory = Callable[[], NavResponse]
 
+MODE = ExecutionMode.SIMULATION.value
+
 
 class MockNavigationAdapter(NavigationAdapter):
     is_mock = True
@@ -60,6 +64,9 @@ class MockNavigationAdapter(NavigationAdapter):
         step_delay_s: float = 0.5,
         capture_fails: bool = False,
         inject_stale: bool = False,
+        regions: Sequence[str] = (),
+        ready: bool = True,
+        base_handover_ok: bool = True,
     ) -> None:
         self.outbound = MockScenario(outbound)
         self.return_ = MockScenario(return_)
@@ -67,6 +74,11 @@ class MockNavigationAdapter(NavigationAdapter):
         self.step_delay_s = step_delay_s
         self.capture_fails = capture_fails
         self.inject_stale = inject_stale
+        self.regions = tuple(regions)
+        self.ready = ready
+        self.base_handover_ok = base_handover_ok
+        self.base_port_held = True
+        self.base_calls: list[str] = []
         self._session = f"mock-session-{uuid.uuid4().hex[:8]}"
         self._lock = threading.Condition()
         self._queue: list[tuple[float, str, ResponseFactory]] = []  # (due, operation_id, factory)
@@ -84,8 +96,25 @@ class MockNavigationAdapter(NavigationAdapter):
             f"return={self.return_.value}, cancel={self.cancel_behaviour.value}"
         )
 
+    def readiness(self) -> NavReadiness:
+        return NavReadiness(ready=self.ready, execution_mode=MODE, regions=self.regions,
+                            reason="MOCK" if self.ready else "MOCK: configured as not ready")
+
     def session_id(self) -> Optional[str]:
         return self._session
+
+    def _base(self, action: str, held: bool) -> BaseHandover:
+        self.base_calls.append(action)
+        if not self.base_handover_ok:
+            return BaseHandover(False, self.base_port_held, f"MOCK: {action} not confirmed")
+        self.base_port_held = held
+        return BaseHandover(True, held, f"MOCK: {action} confirmed (simulated)")
+
+    def release_base(self) -> BaseHandover:
+        return self._base("release", False)
+
+    def acquire_base(self) -> BaseHandover:
+        return self._base("acquire", True)
 
     def new_session(self) -> None:
         """Simulate a navigation restart or map change: saved start references are gone."""
@@ -101,20 +130,21 @@ class MockNavigationAdapter(NavigationAdapter):
 
         def ack(accepted: bool, message: str) -> ResponseFactory:
             return lambda: GoalAck(
-                task_id=request.task_id, operation_id=request.operation_id,
-                timestamp=utc_now(), accepted=accepted, message=message,
+                task_id=request.task_id, operation_id=request.operation_id, timestamp=utc_now(),
+                execution_mode=MODE, accepted=accepted, message=message,
+                start_reference=request.capture_start_reference if accepted else None,
             )
 
         def feedback(phase: str, message: str) -> ResponseFactory:
             return lambda: ExecutionFeedback(
-                task_id=request.task_id, operation_id=request.operation_id,
-                timestamp=utc_now(), status="RUNNING", phase=phase, message=message,
+                task_id=request.task_id, operation_id=request.operation_id, timestamp=utc_now(),
+                execution_mode=MODE, status="RUNNING", phase=phase, message=message,
             )
 
         def final(status: TerminalStatus, message: str, **fields) -> ResponseFactory:
             return lambda: FinalResult(
-                task_id=request.task_id, operation_id=request.operation_id,
-                timestamp=utc_now(), status=status, message=message, **fields,
+                task_id=request.task_id, operation_id=request.operation_id, timestamp=utc_now(),
+                execution_mode=MODE, status=status, message=message, **fields,
             )
 
         where = "the saved start" if is_return else request.target_id.replace("_", " ")
@@ -124,14 +154,14 @@ class MockNavigationAdapter(NavigationAdapter):
             # A leftover result from an earlier operation and an old result for this one. Both must be ignored.
             steps.append(lambda: FinalResult(
                 task_id=request.task_id, operation_id="nav_stale_previous", timestamp=utc_now(),
-                status=TerminalStatus.SUCCEEDED, goal_reached=True, base_stopped=True,
-                message="stale result of a previous operation",
+                execution_mode=MODE, status=TerminalStatus.SUCCEEDED, goal_reached=True, base_stopped=True,
+                control_released=True, message="stale result of a previous operation",
             ))
             steps.append(lambda: FinalResult(
                 task_id=request.task_id, operation_id=request.operation_id,
-                timestamp=utc_now() - timedelta(hours=1),
+                timestamp=utc_now() - timedelta(hours=1), execution_mode=MODE,
                 status=TerminalStatus.SUCCEEDED, goal_reached=True, base_stopped=True,
-                message="old result with this operation ID",
+                control_released=True, message="old result with this operation ID",
             ))
 
         if scenario is MockScenario.NO_ACK:
@@ -152,13 +182,13 @@ class MockNavigationAdapter(NavigationAdapter):
             if scenario is MockScenario.SUCCESS:
                 steps.append(feedback("STOPPING", "Stopping at the goal"))
                 steps.append(final(TerminalStatus.SUCCEEDED, "Target reached and robot stopped",
-                                   goal_reached=True, base_stopped=True))
+                                   goal_reached=True, base_stopped=True, control_released=True))
             elif scenario is MockScenario.FAILURE:
                 steps.append(feedback("RECOVERING", "Path blocked, recovering"))
-                steps.append(final(TerminalStatus.FAILED, "Path blocked (mock scenario)",
-                                   goal_reached=False, base_stopped=True, error_code="MOCK_PATH_BLOCKED"))
+                steps.append(final(TerminalStatus.FAILED, "Path blocked (mock scenario)", goal_reached=False,
+                                   base_stopped=True, control_released=True, error_code="MOCK_PATH_BLOCKED"))
             elif scenario is MockScenario.STOP_UNCONFIRMED:
-                # base_stopped is left out: unknown, not true.
+                # base_stopped and control_released are left out: unknown, not true.
                 steps.append(final(TerminalStatus.SUCCEEDED, "Target reached", goal_reached=True))
             # EXECUTION_TIMEOUT: feedback, then silence.
 
@@ -180,8 +210,8 @@ class MockNavigationAdapter(NavigationAdapter):
                     request.operation_id,
                     lambda: FinalResult(
                         task_id=request.task_id, operation_id=request.operation_id, timestamp=utc_now(),
-                        status=TerminalStatus.CANCELLED, goal_reached=False, base_stopped=True,
-                        message="Cancelled and robot stopped",
+                        execution_mode=MODE, status=TerminalStatus.CANCELLED, goal_reached=False,
+                        base_stopped=True, control_released=True, message="Cancelled and robot stopped",
                     ),
                 ))
             self._lock.notify_all()

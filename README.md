@@ -1,225 +1,238 @@
-Implement the robot pipeline using the available adjustment and VLA repositories. **The navigation repository is currently unavailable.** Define its integration contract and implement a mock navigation adapter so development can proceed.
+# robot_application
 
-Paths:
+The application takes a command such as "Pick up all cups at table B" and runs the XLeRobot pipeline: parse the
+command with Qwen3 through Ollama, navigate to the table, align the base, run the VLA policy to clear the cups, and
+return to where the task started.
 
-- Adjustment repository: `/home/hche984/determ/XLeRobot/software/examples/table_alignment`
-- VLA repository: `please download a pi 0.5 model`
-- Application repository: `The current folder`
+It owns the command interface, the orchestration and the safety rules. Navigation, adjustment and the VLA policy
+stay in their own repositories; the application talks to each through a thin adapter.
 
-## Architecture
+**Nothing in this repository has been run on the robot.** The default configuration moves nothing.
 
-Create a separate application repository containing:
+## Repositories
 
-- Typed command interface.
-- Ollama client and Qwen3:8b task parsing.
-- Task validation.
-- Pipeline orchestrator.
-- Navigation, adjustment, and VLA adapters.
-- Configuration and task logging.
+| Part | Where | How the application uses it |
+| --- | --- | --- |
+| Application | this repository | Typed commands, Ollama/Qwen3 parsing, validation, orchestrator, adapters, configuration, task logs |
+| Navigation | `~/determ/room-map-v1.0.0`, branch `feature/vln-navigation-api` | HTTP client for the VLN navigation API (`/api/v1`). A mock adapter is also provided |
+| Adjustment | `~/determ/XLeRobot/software/examples/table_alignment` | Runs `align_to_table.py` as a subprocess |
+| VLA | lerobot 0.7.0 in `~/determ/XLeRobot/.venv`, model in `models/pi05_base/` | Runs `lerobot-rollout` as a subprocess, robot type `xlerobot_nohead` (`plugins/`) |
+| Ollama | external service, `qwen3:8b` | Command parsing only |
 
-Ollama runs as an external service.
+The application never starts, stops or restarts Ollama or the navigation service, and never changes ARM.
 
-Keep adjustment and VLA algorithms in their existing repositories. Inspect their actual interfaces before implementing adapters.
+## Status
 
-Do not assume ROS2 or a particular transport. The unavailable navigation repository must not block implementation or mock testing.
+| Part | Status |
+| --- | --- |
+| Command parsing, validation, orchestrator, logging, interlocks | Working, tested |
+| Navigation, mock adapter | Working, tested. Used by the default configuration |
+| Navigation, HTTP adapter for the VLN API | Tested against a fake service and against the real `web/nav_api.py` code. Against the deployed service only `GET /health` and `GET /regions` have been sent. Physical mode is not verified |
+| Adjustment adapter | Wraps the real script. Dry-run through the application measured the table on the robot (2026-11-19). The script itself reached `BASE_READY` on the robot when run by hand; a real-motion run through the application is still to do |
+| VLA adapter | The real command starts and loads pi0.5, then stops at a gated tokenizer download. Never connected to a robot |
+| pi0.5 model | `lerobot/pi05_base`, the generic base model. It is not trained for this robot and will not pick up cups |
+| Cups-cleared and travel-readiness checks | Operator confirmation. No repository can measure either |
 
-## Full pipeline
+Details, blockers and open questions are in [docs/INTEGRATION_STATUS.md](docs/INTEGRATION_STATUS.md).
 
-For “Pick up all cups at table B”:
+## Quick start
+
+```bash
+cd ~/determ/robot_application
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[dev]"
+
+.venv/bin/robot-app doctor                              # configuration, Ollama, adapters
+.venv/bin/robot-app run "Pick up all cups at table B"   # full pipeline, everything mock
+.venv/bin/robot-app run "Go to table A"                 # navigation only
+.venv/bin/python -m pytest                              # 117 tests, no hardware
+```
+
+`run` exits 0 on success and 1 on failure. `-v` prints every event, and each task is logged to
+`logs/tasks/<task_id>.jsonl`.
+
+## Configurations
+
+| File | Navigation | Adjustment and VLA | Moves the real robot |
+| --- | --- | --- | --- |
+| `config/default.yaml` | Mock | Mock | No |
+| `config/vln_sim.yaml` | VLN service, `simulation` mode | Mock | No, as long as the robot is disarmed in the room-map UI |
+| `config/adjust_bench.yaml` | Mock (robot placed at table B by hand) | Real alignment, mock VLA | Yes, the base. Needs `--confirm-real-motion` |
+| `config/robot.example.yaml` | Mock (robot placed at the table by hand) | Real | Yes. Never run. Needs both real-motion switches |
+
+Real motion needs `safety.allow_real_motion: true` in the file and `--confirm-real-motion` on the command line.
+
+## Pipeline
+
+For "Pick up all cups at table B":
 
 1. Parse and validate the command.
-2. Preserve a reference to the robot’s starting pose before motion.
-3. Request navigation to table B.
-4. Wait for confirmed arrival and stopping.
-5. Execute pose adjustment.
-6. Confirm adjustment completion and manipulation readiness.
-7. Execute VLA cup picking.
-8. Verify all target cups are cleared.
+2. Check that navigation is ready, in the expected execution mode, and knows the destination.
+3. Navigate to the table. Navigation captures the starting pose before it moves.
+4. Wait for confirmed arrival, stopping and control release.
+5. Run the pose adjustment.
+6. Confirm the adjustment finished and the base is stopped.
+7. Run the VLA cup picking.
+8. Verify that all cups are cleared. A finished rollout does not count.
 9. Prepare the robot for travel.
-10. Request navigation back to the saved starting pose.
-11. Wait for confirmed arrival and stopping.
+10. Navigate back to the saved starting pose.
+11. Wait for confirmed arrival, stopping and control release.
 12. Report overall success.
 
-Preserve navigation-only commands.
+A navigation-only command ("Go to table A") runs steps 1 to 4.
 
-## Navigation contract
+## Navigation
 
-For now, the application only needs three categories of responses from navigation.
+The navigation service is the VLN API served by room-map on port 8000. The full mapping is in
+[docs/NAVIGATION_CONTRACT.md](docs/NAVIGATION_CONTRACT.md).
 
-### 1. Goal acknowledgement
+| Where the application runs | `navigation.http.base_url` |
+| --- | --- |
+| On the DGX | `http://localhost:8000/api/v1` |
+| Elsewhere on the LAN | `http://192.168.150.220:8000/api/v1` |
 
-Indicate whether the request was accepted.
+The service is started and stopped by hand on the DGX with `./start_roommap.sh` and `./stop_roommap.sh` in
+`~/determ/room-map-v1.0.0`. Restarting it discards every operation and saved start reference, so a task that is
+running at that moment fails.
 
-Example:
+Rules the application enforces on every navigation leg:
 
-{
-  "task_id": "task_001",
-  "operation_id": "nav_001",
-  "accepted": true,
-  "message": "Goal accepted"
-}
+- One task ID for the whole pipeline and a new, unique operation ID for each leg.
+- A leg hands over to the next stage only when `status` is `SUCCEEDED` and `goal_reached`, `base_stopped` and
+  `control_released` are all true, in the expected execution mode, for the matching task and operation.
+- A missing value is unknown, never true.
+- An unanswered submission is retried only with the same operation ID and an identical body.
+- The return leg goes to the start reference captured for that task. A fixed location such as the `home` region is
+  never substituted, and a reference is not reused after a restart.
+- Destinations are region IDs read from `GET /regions` at the start of each task.
 
-Rejection must include a reason. Acceptance does not mean arrival.
+### Execution mode
 
-### 2. Execution feedback
+The service runs a goal in `simulation` (virtual robot) or `physical` (real robot), following the ARM toggle in the
+room-map UI. The application keeps its own expected mode, `navigation.expected_execution_mode`, `simulation` by
+default.
 
-Indicate what is happening during navigation.
-
-Example:
-
-{
-  "task_id": "task_001",
-  "operation_id": "nav_001",
-  "status": "RUNNING",
-  "phase": "MOVING",
-  "message": "Moving toward table B"
-}
-
-Suggested phases are PLANNING, MOVING, RECOVERING, and STOPPING. Keep these extensible.
-
-Do not require current pose, remaining distance, velocity, or other telemetry for this initial integration.
-
-### 3. Final result
-
-Indicate whether the goal was reached and the robot stopped.
-
-Example:
-
-{
-  "task_id": "task_001",
-  "operation_id": "nav_001",
-  "status": "SUCCEEDED",
-  "goal_reached": true,
-  "base_stopped": true,
-  "error_code": null,
-  "message": "Target reached and robot stopped"
-}
-
-Supported terminal statuses:
-
-- SUCCEEDED
-- FAILED
-- CANCELLED
-
-Start adjustment, or declare return completion, only when:
-
-- status is SUCCEEDED
-- goal_reached is true
-- base_stopped is true
-
-Represent missing or unverified conditions as unknown, not true.
-
-Include timestamps on responses for freshness checks. Match every response to its operation ID and ignore stale responses from previous operations.
-
-The future navigation integration must ensure navigation stops issuing motion commands before reporting successful completion. For now, document this as a required handover guarantee rather than adding more required feedback fields.
-
-## Navigation requests and starting-pose handling
-
-Define transport-independent requests for:
-
-- Navigate to a table.
-- Return to the task’s starting pose.
-- Cancel the active operation.
-
-Because navigation pose access is unavailable, use an opaque start reference rather than requiring pose telemetry.
-
-Define the proposed behavior as:
-
-- The outbound request asks navigation to capture the starting pose before motion and associate it with the task’s start reference.
-- The return request asks navigation to navigate to that same reference.
-- Acceptance of an outbound request with this option means the starting pose has been captured successfully.
-- If capture fails, navigation rejects the request without moving.
-
-For the mock, simulate this behavior.
-
-This is a proposed contract for the future navigation implementation, not an existing capability. Document that it must be implemented or mapped to the navigation repository when available. Do not substitute a fixed home location silently.
-
-Example outbound request:
-
-{
-  "task_id": "task_001",
-  "operation_id": "nav_001",
-  "target_type": "TABLE",
-  "target_id": "table_B",
-  "capture_start_reference": "task_001_start"
-}
-
-Example return request:
-
-{
-  "task_id": "task_001",
-  "operation_id": "nav_002",
-  "target_type": "SAVED_START",
-  "target_id": "task_001_start"
-}
-
-Keep starting references unique per task and invalidate them if their navigation map or session is no longer valid.
-
-## Mock navigation adapter
-
-Implement configurable scenarios:
-
-- Accepted → progress → reached and stopped.
-- Goal rejected.
-- Accepted → navigation failure.
-- No acknowledgement.
-- Execution timeout.
-- Goal reached but stopping unconfirmed.
-- Cancellation completed.
-- Cancellation unconfirmed.
-- Return navigation failure.
-
-Keep the mock behind the same interface the real adapter will implement.
-
-Do not fabricate a real navigation connection. Clearly identify mock mode in configuration, logs, and startup output.
-
-Provide an unconfigured real-adapter placeholder that fails clearly if selected.
-
-## Adjustment and VLA
-
-Inspect the available repositories and implement thin adapters around their actual interfaces.
-
-Enforce sequential control handovers. Confirm adjustment has stopped before VLA starts and manipulation is ready for travel before return navigation.
-
-Distinguish policy rollout completion from successful cup clearing. If no reliable all-cups-cleared signal exists, provide an explicit operator-confirmation mode and document the missing capability.
-
-Preserve existing cup placement behavior. Document where cups end up.
+- Goals are sent with the expected mode, so the service refuses a goal without moving when ARM selects the other
+  mode.
+- A reply in another mode, or a mode that changes during an operation, cancels the leg and blocks everything after
+  it.
+- With `simulation` navigation, a real adjustment or VLA stage is refused when the configuration is loaded.
+- `ready: true` from the service does not mean physical. Simulation is ready too.
 
 ## Failure handling
 
-On rejection, failure, timeout, or unknown completion:
+- A rejection, failure, timeout, malformed reply or unknown result stops the pipeline at that stage. The report
+  names the stage and the reason.
+- A timeout or a lost connection is never taken to mean the robot stopped. The application requests a cancel and
+  waits for a final result that confirms stopping and control release.
+- Requesting a cancel and having it confirmed are separate events.
+- If a stop cannot be confirmed, the motion block is set. No task starts while it is set, and it survives a
+  restart. After checking the robot: `robot-app clear-motion-block`.
+- After a failure at the table the robot stays there. It returns only if recovery is configured and travel
+  readiness is confirmed. Manipulation is never retried automatically.
+- One task at a time, including across processes on the same machine.
 
-- Block subsequent stages.
-- Request cancellation where supported.
-- Do not assume a timeout means the robot stopped.
-- Report the failed stage and reason.
+## Running it on the DGX
 
-Cancellation requests and confirmed cancellation are different events. Block further motion if stopping is unconfirmed.
+The application runs on top of room-map. Start room-map the way its developer describes, then the application.
+The application never starts or stops room-map, the bridge, Ollama, or ARM.
 
-Do not automatically return after manipulation failure unless travel readiness is confirmed and recovery is explicitly configured.
+The reference is the VLN v1.1.0 User Guide and DGX Deployment (20 November 2026). v1.1.0 is the tag on commit
+`fda643e`, the commit already deployed in `~/determ/room-map-v1.0.0`. The folder keeps its v1.0.0 name because the
+launchers refer to it. The guide also records an unresolved turning and circling problem on the real base, so
+physical navigation is not yet validated.
 
-Prevent concurrent tasks from issuing conflicting commands.
+`start_roommap.sh` is a restart: it first stops any running room-map. Do not run it while a task is running.
 
-## Verification and deliverables
+### 1. Start the services (every time)
 
-Implement the application, adapters, navigation mock, and configuration.
+```bash
+sudo systemctl start ollama                                    # qwen3:8b must be installed
+~/determ/room-map-v1.0.0/start_roommap.sh                      # wait for "running"
+```
 
-Test:
+Open the dashboard at `http://localhost:8000` (or `http://192.168.150.220:8000`) and leave **ARM off**.
 
-- Full pipeline order.
-- Outbound start-reference capture and reuse for return.
-- Navigation rejection.
-- Feedback routing by operation ID.
-- Failure and timeout blocking downstream work.
-- Arrival without stopping confirmation.
-- Cancellation.
-- Cup-clearing verification.
-- Travel readiness before return.
-- Return failure.
-- Navigation-only commands.
+### 2a. Simulation: navigation for real, everything else mock
 
-Do not automatically initiate real robot motion. Full-pipeline tests must use mocks or dry-run execution.
+The virtual robot drives; the real base must not. The base bridge is not needed.
 
-Provide startup instructions, test results, changes per repository, and a short guide explaining how to replace the navigation mock when its repository becomes available.
+```bash
+cd ~/determ/robot_application
+.venv/bin/robot-app --config config/vln_sim.yaml doctor
+.venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to table A"
+.venv/bin/robot-app --config config/vln_sim.yaml -v run "Pick up all cups at table B"
+```
 
-Clearly distinguish actual integration, simulated behavior, and proposed navigation capabilities.
+The table-to-region mapping in `config/vln_sim.yaml` (table A = coffee table, table B = computer table) is an
+assumption to check with the navigation developer.
+
+If the virtual robot gets stuck (it keeps switching between planning and moving), it cannot be removed, but it
+can be reset: `stop_roommap.sh` then `start_roommap.sh` puts it back at its start position. Or drive it to open
+floor with the DRIVE controls in the dashboard. On 2026-11-19 it stuck every time on the way to the computer table,
+next to a round obstacle; try table A first.
+
+### 2b. Real table alignment, robot placed by hand
+
+The bridge must **not** be running: it keeps the wheel port open and sends zero speed to the wheels many times a
+second, even disarmed, which would cancel the alignment's movements. The application checks this and refuses to
+start the alignment while any other program holds the wheel port.
+
+```bash
+~/determ/room-map-v1.0.0/stop_bridge.sh                        # if it was started
+cd ~/determ/robot_application
+.venv/bin/robot-app --config config/adjust_bench.yaml doctor
+.venv/bin/robot-app --config config/adjust_bench.yaml --confirm-real-motion -v run "Pick up all cups at table B"
+```
+
+The base moves in short pulses. Keep a hand on the power cutoff.
+
+### 2c. Physical navigation: not possible through the application yet
+
+room-map's own procedure for driving the real base is:
+
+1. `~/determ/room-map-v1.0.0/start_bridge.sh` in a second terminal, left open; the dashboard shows the robot
+   connected.
+2. Start the camera feed and the external tracker, and check the robot's position and heading in the dashboard.
+3. Arm.
+
+The application cannot run a physical pipeline with v1.1.0, for two reasons on the navigation side:
+
+- The bridge holds the wheel port for its whole run, so the alignment cannot run between the two navigation legs
+  without someone stopping and restarting the bridge.
+- Pressing STOP in the dashboard is reported to the application as an arrival.
+
+Both are fixed on a local room-map branch, `feature/robot-app-integration` (commit `409ad06`, not pushed or deployed; the folder is back on `feature/vln-navigation-api`; see
+[docs/INTEGRATION_STATUS.md](docs/INTEGRATION_STATUS.md#changes-proposed-to-room-map-branch-featurerobot-app-integration)).
+With that branch deployed, set `navigation.base_handover: true`: the application then frees the wheel port at
+the table and takes it back before driving home. Restart room-map and the bridge together when deploying it.
+
+### Stopping
+
+Press Ctrl-C in the application first. Then, if needed, STOP in the dashboard. Pressing STOP while the application
+waits on a navigation leg would be read as an arrival.
+
+To shut everything down, follow the guide's order: STOP and ARM off, then `stop_bridge.sh`, then `stop_roommap.sh`.
+Stop the bridge before room-map. `start_teleop.sh` (keyboard driving) also opens the wheel port, so do not run it
+together with the bridge or an alignment.
+
+## Before a real run
+
+- Navigation in `physical` mode has not been hardware-tested. Fault behaviour, stopping thresholds, tracking-age
+  limits, the bridge watchdog and saved-start invalidation are open on the navigation side.
+- The VLA needs a Hugging Face login for the gated tokenizer, a motor calibration, cameras, and a checkpoint
+  fine-tuned on this robot.
+- Where the cups end up is decided by the policy checkpoint alone. The application adds no placement step.
+
+The lists, with the questions for the navigation developer, are in
+[docs/INTEGRATION_STATUS.md](docs/INTEGRATION_STATUS.md).
+
+## Documents
+
+| Document | Content |
+| --- | --- |
+| [docs/USAGE.md](docs/USAGE.md) | Startup, configuration, failure handling, the supervised run, logs, tests |
+| [docs/NAVIGATION_CONTRACT.md](docs/NAVIGATION_CONTRACT.md) | The mapping onto the VLN API and every rule the application enforces |
+| [docs/INTEGRATION_STATUS.md](docs/INTEGRATION_STATUS.md) | What is real, simulated or unverified, blockers, questions, changes per repository, test results |
+
+The original task brief this README replaced is in the first commit: `git show b9b4a9e:README.md`.

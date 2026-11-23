@@ -1,11 +1,11 @@
 """Transport-independent navigation contract.
 
-Everything here is a PROPOSED contract for the future navigation integration. No navigation repository
-implements it yet; the only implementation is the mock in ``mock.py``. See docs/NAVIGATION_CONTRACT.md.
+These are the application's own types. ``mock.py`` implements them directly; ``real.py`` maps them onto the
+VLN navigation HTTP API (room-map ``web/nav_api.py``, api_version 1.0). See docs/NAVIGATION_CONTRACT.md.
 
 Three requests go to navigation (navigate to a table, return to the saved start, cancel) and three kinds of
 response come back (goal acknowledgement, execution feedback, final result). Every response carries the
-task and operation IDs it belongs to and a timestamp.
+task and operation IDs it belongs to, a timestamp, and the execution mode navigation ran it in.
 
 A condition that navigation did not report is ``None`` here, which means UNKNOWN. It is never read as true.
 """
@@ -28,6 +28,13 @@ class TargetType(str, Enum):
     SAVED_START = "SAVED_START"
 
 
+class ExecutionMode(str, Enum):
+    """What navigation moves. The application states the mode it expects; navigation reports the one it used."""
+
+    SIMULATION = "simulation"  # the virtual robot only
+    PHYSICAL = "physical"  # the real base
+
+
 class TerminalStatus(str, Enum):
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
@@ -36,8 +43,11 @@ class TerminalStatus(str, Enum):
 
 TERMINAL_STATUSES = frozenset(s.value for s in TerminalStatus)
 
-# Suggested phases. Feedback carries the phase as a plain string, so navigation can add more.
-KNOWN_PHASES = ("PLANNING", "MOVING", "RECOVERING", "STOPPING")
+# Feedback statuses (RUNNING, CANCELLING) are not terminal. Neither is proof that anything stopped.
+NON_TERMINAL_STATUSES = ("RUNNING", "CANCELLING")
+
+# Phases the VLN API reports. Feedback carries the phase as a plain string, so navigation can add more.
+KNOWN_PHASES = ("PLANNING", "MOVING", "TURNING", "RECOVERING", "STOPPING", "IDLE")
 
 
 class _Wire(BaseModel):
@@ -78,7 +88,7 @@ class CancelRequest(_Wire):
     """Cancel one operation. Sending this is not the same as the robot having stopped.
 
     Cancellation is confirmed only by a final result for ``operation_id`` with status CANCELLED (or any
-    terminal status) and ``base_stopped`` true.
+    terminal status), ``base_stopped`` true and ``control_released`` true.
     """
 
     task_id: str
@@ -98,6 +108,8 @@ class _Response(_Wire):
     # When navigation produced this response. Used to drop stale responses.
     timestamp: datetime
     message: str = ""
+    # The mode navigation ran this operation in. None: not reported, which never matches the expected mode.
+    execution_mode: Optional[str] = None
 
     @field_validator("timestamp")
     @classmethod
@@ -112,10 +124,15 @@ class _Response(_Wire):
 
 
 class GoalAck(_Response):
-    """Whether the request was accepted. Acceptance does not mean arrival."""
+    """Whether the request was accepted. Acceptance does not mean arrival.
+
+    ``start_reference``: on an accepted request that asked for a capture, the reference navigation stored.
+    """
 
     kind: Literal["ack"] = "ack"
     accepted: bool
+    start_reference: Optional[str] = None
+    error_code: Optional[str] = None
 
     @model_validator(mode="after")
     def _rejection_needs_reason(self) -> "GoalAck":
@@ -125,30 +142,35 @@ class GoalAck(_Response):
 
 
 class ExecutionFeedback(_Response):
-    """What navigation is doing. No pose, distance or velocity is required."""
+    """What navigation is doing (status RUNNING or CANCELLING). No pose, distance or velocity is required."""
 
     kind: Literal["feedback"] = "feedback"
     status: str = "RUNNING"
     phase: str = ""
+    sequence: Optional[int] = None
 
 
 class FinalResult(_Response):
-    """How the operation ended. ``goal_reached`` and ``base_stopped`` are None when not reported."""
+    """How the operation ended. ``goal_reached``, ``base_stopped`` and ``control_released`` are None when
+    not reported."""
 
     kind: Literal["final"] = "final"
     status: TerminalStatus
     goal_reached: Optional[bool] = None
     base_stopped: Optional[bool] = None
+    # Navigation has stopped commanding the base for this operation.
+    control_released: Optional[bool] = None
     error_code: Optional[str] = None
 
     @property
-    def arrived_and_stopped(self) -> bool:
+    def stop_confirmed(self) -> bool:
+        """The base stopped and navigation let go of it. Needed before any other component may move."""
+        return self.base_stopped is True and self.control_released is True
+
+    @property
+    def handover_ready(self) -> bool:
         """The only condition under which adjustment may start or a return counts as complete."""
-        return (
-            self.status is TerminalStatus.SUCCEEDED
-            and self.goal_reached is True
-            and self.base_stopped is True
-        )
+        return self.status is TerminalStatus.SUCCEEDED and self.goal_reached is True and self.stop_confirmed
 
 
 NavResponse = Union[GoalAck, ExecutionFeedback, FinalResult]
@@ -159,9 +181,9 @@ class MalformedResponseError(ValueError):
 
 
 def parse_response(data: dict[str, Any]) -> NavResponse:
-    """Turn one decoded message from the future transport into a typed response.
+    """Turn one decoded message into a typed response.
 
-    The three categories are told apart by their fields, as in the README examples: ``accepted`` marks an
+    The three categories are told apart by their fields, as in the original task brief: ``accepted`` marks an
     acknowledgement, a terminal ``status`` marks a final result, anything else with a ``status`` is feedback.
     """
     if not isinstance(data, dict):

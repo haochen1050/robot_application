@@ -15,8 +15,10 @@ ollama:
 tables:
   table_B:
     aliases: ["table b"]
-    # CHECK: must match the options used for `table_perception.py teach` at this table.
-    adjustment_args: ["--tag-edge-offset", "0.3", "--tag-mount", "vertical", "--tag-height", "0.23"]
+    # Tag and table options. They must match the options used for `table_perception.py teach` at this table
+    # (outputs/table_alignment/table_target.json: cube mount, edge offset 0.3). Confirmed working 2026-11-19.
+    adjustment_args: ["--tag-mount", "cube", "--tag-edge-offset", "0.3",
+                      "--table-radius", "0.3", "--keepout-radius", "0.5"]
 
 objects:
   cup:
@@ -25,7 +27,8 @@ objects:
     vla_task: "pick up all the cups on the table"
 
 navigation:
-  adapter: mock            # the navigation repository is not available
+  adapter: mock            # the robot is placed at the table by hand; nothing drives it there
+  expected_execution_mode: simulation
   mock:
     step_delay_s: 0.5
 
@@ -34,10 +37,14 @@ adjustment:
   align_to_table:
     workdir: /home/hche984/determ/XLeRobot/software/examples/table_alignment
     python: /home/hche984/determ/XLeRobot/.venv/bin/python
-    # CHECK: wheel port and camera. See the adjustment README; prefer /dev/serial/by-id paths.
-    # --no-head: the head (and so the camera) is fixed on this robot, so there is no head pose to capture,
-    # hold or check. Remove it only if the head is motorised again; then run `head_pose.py capture` first.
-    args: ["--axes", "heading,lateral,distance", "--port", "/dev/ttyACM1", "--no-head"]
+    # Robot options, from the command confirmed working on 2026-11-19. The application adds --yes (its own
+    # real-motion gate replaces the prompt) and the table's adjustment_args.
+    # --no-head: the camera is fixed on this robot, so there is no head pose to capture, hold or check.
+    # --retries 3: the script restarts after a fault that left the base stopped; the application reads the
+    # last attempt's result.
+    args: ["--camera", "/dev/video0", "--size", "1280x720", "--fourcc", "MJPG",
+           "--port", "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14114980-if00",
+           "--no-head", "--axes", "distance,heading,lateral", "--search-direction", "cw", "--retries", "3"]
     dry_run: false         # true = measure only, base does not move (then vla must be mock)
     timeout_s: 180
 
@@ -70,6 +77,10 @@ recovery:
 
 safety:
   allow_real_motion: true  # also needs --confirm-real-motion on the command line
+  # BENCH OVERRIDE: real adjustment and VLA while navigation is the MOCK adapter. Without it the configuration
+  # is refused, because mock (simulation) navigation never drives the real robot to the table. Valid only with
+  # navigation.adapter: mock. Place the robot in front of the table by hand before every run.
+  allow_real_stages_without_navigation_motion: true
 
 log_dir: logs
 runtime_dir: runtime

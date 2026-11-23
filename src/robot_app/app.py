@@ -16,7 +16,7 @@ from .adapters import (
 from .commands import Command
 from .config import AppConfig
 from .interlock import MotionBlock, TaskSlot
-from .navigation import MockNavigationAdapter, NavigationAdapter, RealNavigationAdapter
+from .navigation import HttpNavigationAdapter, MockNavigationAdapter, NavigationAdapter
 from .ollama_client import OllamaClient
 from .operator import ConsoleOperator, FixedOperator, Operator, answer_from_config
 from .orchestrator import Orchestrator, Stage, StageRecord, TaskReport, new_task_id
@@ -30,13 +30,22 @@ class RealMotionNotConfirmedError(RuntimeError):
 
 
 def build_navigation(config: AppConfig) -> NavigationAdapter:
-    if config.navigation.adapter == "mock":
-        mock = config.navigation.mock
+    """Builds the adapter. Contacts nothing: the HTTP adapter makes no request until it is used."""
+    nav = config.navigation
+    regions = {table_id: config.navigation_region(table_id) for table_id in config.tables}
+    if nav.adapter == "mock":
+        mock = nav.mock
         return MockNavigationAdapter(
             outbound=mock.outbound, return_=mock.return_, cancel=mock.cancel, step_delay_s=mock.step_delay_s,
             capture_fails=mock.capture_fails, inject_stale=mock.inject_stale,
+            regions=list(regions.values()), ready=mock.ready,
         )
-    return RealNavigationAdapter(**config.navigation.real)  # raises NavigationNotConfiguredError
+    http = nav.http
+    return HttpNavigationAdapter(
+        base_url=http.base_url, regions_by_table=regions, request_execution_mode=nav.request_execution_mode,
+        poll_interval_s=http.poll_interval_s, request_timeout_s=http.request_timeout_s,
+        submit_retries=http.submit_retries, connection_loss_timeout_s=http.connection_loss_timeout_s,
+    )
 
 
 def build_adjustment(config: AppConfig) -> AdjustmentAdapter:
@@ -61,9 +70,9 @@ class RobotApplication:
         self.config = config
         if config.moves_robot and not (config.safety.allow_real_motion and confirm_real_motion):
             raise RealMotionNotConfirmedError(
-                "This configuration can move the real robot (adjustment and/or VLA are not mock). That needs "
-                "both safety.allow_real_motion: true in the configuration and --confirm-real-motion on the "
-                "command line."
+                "This configuration can move the real robot (physical navigation, or adjustment and/or VLA "
+                "that are not mock). That needs both safety.allow_real_motion: true in the configuration and "
+                "--confirm-real-motion on the command line."
             )
         self.navigation = build_navigation(config)
         self.adjustment = build_adjustment(config)
@@ -87,14 +96,20 @@ class RobotApplication:
     def banner(self) -> str:
         simulated = self.config.mock_components()
         lines = ["robot-app pipeline"]
+        config = self.config
         if self.navigation.is_mock:
             lines.append("*** MOCK NAVIGATION: no navigation stack is connected. Navigation results are simulated. ***")
-        if self.config.moves_robot:
+        if config.moves_robot:
             lines.append("*** REAL ROBOT MOTION IS ENABLED for: "
-                         + ", ".join(n for n, on in (("adjustment", self.config.adjustment_moves_robot), ("vla", self.config.vla_moves_robot)) if on)
+                         + ", ".join(n for n, on in (("navigation", config.navigation_moves_robot),
+                                                     ("adjustment", config.adjustment_moves_robot),
+                                                     ("vla", config.vla_moves_robot)) if on)
                          + " ***")
+        expected = config.navigation.expected_execution_mode.value
         lines += [
             f"  navigation : {self.navigation.describe()}",
+            f"  nav mode   : expected execution mode {expected}"
+            + (" [REAL MOTION]" if config.navigation_moves_robot else " (virtual robot only, no real base motion)"),
             f"  adjustment : {self.adjustment.describe()}",
             f"  vla        : {self.vla.describe()}",
             f"  cups check : {self.config.verification.cups_cleared}",

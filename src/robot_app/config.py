@@ -8,6 +8,7 @@ from typing import Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .navigation.contract import ExecutionMode
 from .navigation.mock import MockCancel, MockScenario
 
 
@@ -26,6 +27,8 @@ class TableConfig(_Section):
     aliases: list[str] = Field(default_factory=list)
     # Extra align_to_table.py arguments for this table (tag placement, taught target file).
     adjustment_args: list[str] = Field(default_factory=list)
+    # Region id of this table in the VLN navigation service (GET /regions). Required with navigation.adapter: http.
+    navigation_region: Optional[str] = None
 
 
 class ObjectConfig(_Section):
@@ -41,19 +44,48 @@ class MockNavigationConfig(_Section):
     step_delay_s: float = 0.5
     capture_fails: bool = False
     inject_stale: bool = False
+    ready: bool = True  # false: the readiness check reports not ready, so CHECK_NAVIGATION fails
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+class HttpNavigationConfig(_Section):
+    """The VLN navigation HTTP API (room-map web/nav_api.py, api_version 1.0)."""
+
+    # Already ends in /api/v1. The adapter appends only the route (/health, /navigation, ...).
+    base_url: str = "http://localhost:8000/api/v1"
+    poll_interval_s: float = Field(default=0.5, gt=0)
+    request_timeout_s: float = Field(default=5.0, gt=0)
+    # How often an unanswered POST is repeated, always with the same operation_id and identical body.
+    submit_retries: int = Field(default=2, ge=0)
+    # Polls of an accepted operation failing for this long end it as CONNECTION_LOST.
+    connection_loss_timeout_s: float = Field(default=10.0, gt=0)
+    # 'expected': goals carry navigation.expected_execution_mode, so the server refuses them without moving
+    # when its ARM state selects another mode. 'auto': goals take whatever mode the server is in; the client
+    # still refuses any response in a mode other than the expected one.
+    request_mode: Literal["expected", "auto"] = "expected"
+
+
 class NavigationConfig(_Section):
-    adapter: Literal["mock", "real"] = "mock"
+    adapter: Literal["mock", "http"] = "mock"
+    # What navigation is expected to move. 'physical' drives the real base and counts as real robot motion.
+    expected_execution_mode: ExecutionMode = ExecutionMode.SIMULATION
     ack_timeout_s: float = 5.0
+    # Deadline for one navigation operation, from acceptance to final result.
     execution_timeout_s: float = 300.0
     cancel_timeout_s: float = 10.0
     max_response_age_s: float = 5.0
+    # Ask navigation to free the wheel port (POST /base/release) after arriving at the table, so the
+    # adjustment and the VLA can drive the base, and to take it back (POST /base/acquire) before returning.
+    # Needs the room-map robot-app integration branch. Required for a physical run with real stages.
+    base_handover: bool = False
     mock: MockNavigationConfig = Field(default_factory=MockNavigationConfig)
-    # Settings for the future real adapter. Unused: selecting adapter 'real' fails at startup.
-    real: dict = Field(default_factory=dict)
+    http: HttpNavigationConfig = Field(default_factory=HttpNavigationConfig)
+
+    @property
+    def request_execution_mode(self) -> str:
+        """The execution_mode the HTTP adapter puts in goal requests."""
+        return self.expected_execution_mode.value if self.http.request_mode == "expected" else "auto"
 
 
 class MockAdjustmentConfig(_Section):
@@ -134,6 +166,9 @@ class RecoveryConfig(_Section):
 class SafetyConfig(_Section):
     # Real base or arm motion needs this AND --confirm-real-motion on the command line.
     allow_real_motion: bool = False
+    # BENCH OVERRIDE: real adjustment and/or VLA with MOCK navigation, for a robot placed at the table by hand.
+    # Valid only with navigation.adapter: mock. Simulation-mode HTTP navigation never allows real stages.
+    allow_real_stages_without_navigation_motion: bool = False
 
 
 class AppConfig(_Section):
@@ -158,8 +193,16 @@ class AppConfig(_Section):
         return self.vla.adapter == "lerobot_rollout"
 
     @property
+    def navigation_moves_robot(self) -> bool:
+        return self.navigation.expected_execution_mode is ExecutionMode.PHYSICAL
+
+    @property
     def moves_robot(self) -> bool:
-        return self.adjustment_moves_robot or self.vla_moves_robot
+        return self.navigation_moves_robot or self.adjustment_moves_robot or self.vla_moves_robot
+
+    def navigation_region(self, table_id: str) -> str:
+        """Where navigation is sent for a table: its navigation_region, else (mock only) the table id."""
+        return self.tables[table_id].navigation_region or table_id
 
     @model_validator(mode="after")
     def _consistent(self) -> "AppConfig":
@@ -172,9 +215,53 @@ class AppConfig(_Section):
         for name in ("cups_cleared", "travel_ready"):
             if real_stage and getattr(self.verification, name) == "simulated":
                 raise ValueError(
-                    f"verification.{name} is 'simulated' while a real adjustment or VLA stage is "
+                    f"verification.{name} is 'simulated' while a stage that moves the real robot is "
                     "configured. Use 'operator': no repository can measure this."
                 )
+        nav = self.navigation
+        bench = self.safety.allow_real_stages_without_navigation_motion
+        if self.navigation_moves_robot and nav.adapter != "http":
+            raise ValueError(
+                "navigation.expected_execution_mode is 'physical' but navigation.adapter is not 'http': "
+                "the mock moves nothing. Use the http adapter, or expect 'simulation'."
+            )
+        if bench and nav.adapter != "mock":
+            raise ValueError(
+                "safety.allow_real_stages_without_navigation_motion is a bench override for MOCK navigation "
+                "only (robot placed at the table by hand). Remove it when navigation.adapter is 'http'."
+            )
+        real_stages = self.adjustment_moves_robot or self.vla_moves_robot
+        if not self.navigation_moves_robot and real_stages and not bench:
+            if nav.adapter == "http":
+                raise ValueError(
+                    "navigation runs in 'simulation' mode (virtual robot only), so the real robot is never "
+                    "driven to the table: real adjustment and VLA are refused. Use the mock adjustment (or "
+                    "align_to_table with dry_run: true) and the mock VLA."
+                )
+            raise ValueError(
+                "real adjustment or VLA with mock navigation: the robot is not driven to the table. If it is "
+                "placed there by hand, set safety.allow_real_stages_without_navigation_motion: true."
+            )
+        if nav.adapter == "http":
+            missing = [table_id for table_id, table in self.tables.items() if not table.navigation_region]
+            if missing:
+                raise ValueError(
+                    f"navigation.adapter is 'http' but these tables have no navigation_region: {', '.join(missing)}. "
+                    "Set tables.<id>.navigation_region to a region id from GET /regions."
+                )
+        if self.navigation_moves_robot and real_stages and not nav.base_handover:
+            raise ValueError(
+                "physical navigation with a real adjustment or VLA needs navigation.base_handover: true. The "
+                "room-map bridge holds the wheel port and writes zero speed to it many times a second, so "
+                "nothing else can drive the base until navigation releases it."
+            )
+        if self.navigation_moves_robot:
+            for section in ("adjustment", "vla"):
+                if "adapter" not in getattr(self, section).model_fields_set:
+                    raise ValueError(
+                        f"navigation.expected_execution_mode is 'physical': set {section}.adapter explicitly "
+                        "(a stage is never mocked implicitly while the real base moves)."
+                    )
         return self
 
     def mock_components(self) -> list[str]:
@@ -182,6 +269,8 @@ class AppConfig(_Section):
         out = []
         if self.navigation.adapter == "mock":
             out.append("navigation")
+        elif not self.navigation_moves_robot:
+            out.append("navigation (simulation mode: virtual robot only)")
         if self.adjustment.adapter == "mock":
             out.append("adjustment")
         elif self.adjustment.align_to_table.dry_run:

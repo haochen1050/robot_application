@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import textwrap
 
 import httpx
@@ -11,6 +12,7 @@ import pytest
 from conftest import make_config
 
 from robot_app.adapters import AlignToTableAdapter, LerobotRolloutAdapter
+from robot_app.adapters.adjustment import port_holders
 from robot_app.app import RealMotionNotConfirmedError, RobotApplication
 from robot_app.commands import COMMAND_ADAPTER, NavigateCommand, ParsedIntent, PickUpAllCommand
 from robot_app.config import AlignToTableConfig, AppConfig, LerobotRolloutConfig, load_config
@@ -19,9 +21,7 @@ from robot_app.navigation import (
     FinalResult,
     GoalAck,
     MalformedResponseError,
-    NavigationNotConfiguredError,
     NavigationRequest,
-    RealNavigationAdapter,
     parse_response,
 )
 from robot_app.ollama_client import OllamaClient
@@ -43,7 +43,11 @@ def test_readme_examples_parse_as_the_three_response_kinds():
                             "message": "Target reached and robot stopped", "timestamp": NOW})
     assert isinstance(ack, GoalAck) and ack.accepted
     assert isinstance(feedback, ExecutionFeedback) and feedback.phase == "MOVING"
-    assert isinstance(final, FinalResult) and final.arrived_and_stopped
+    assert isinstance(final, FinalResult)
+    # The README example does not say navigation released the base, so it is not a handover by itself.
+    assert not final.handover_ready
+    released = parse_response({**final.to_wire(), "control_released": True})
+    assert released.handover_ready and released.stop_confirmed
 
 
 def test_readme_request_examples_round_trip():
@@ -58,10 +62,11 @@ def test_readme_request_examples_round_trip():
 
 def test_missing_conditions_are_unknown_not_true():
     final = parse_response({"task_id": "t", "operation_id": "n", "status": "SUCCEEDED", "timestamp": NOW})
-    assert final.goal_reached is None and final.base_stopped is None
-    assert not final.arrived_and_stopped
-    partly = parse_response({"task_id": "t", "operation_id": "n", "status": "SUCCEEDED", "goal_reached": True, "timestamp": NOW})
-    assert not partly.arrived_and_stopped
+    assert final.goal_reached is None and final.base_stopped is None and final.control_released is None
+    assert not final.handover_ready and not final.stop_confirmed
+    partly = parse_response({"task_id": "t", "operation_id": "n", "status": "SUCCEEDED", "goal_reached": True,
+                             "base_stopped": True, "timestamp": NOW})
+    assert not partly.handover_ready and not partly.stop_confirmed
 
 
 def test_rejection_without_a_reason_is_malformed():
@@ -81,14 +86,6 @@ def test_phases_are_extensible_and_extra_fields_are_kept():
                                "remaining_distance_m": 1.2, "timestamp": NOW})
     assert feedback.phase == "DOCKING"
     assert feedback.to_wire()["remaining_distance_m"] == 1.2
-
-
-def test_real_navigation_placeholder_fails_clearly():
-    with pytest.raises(NavigationNotConfiguredError, match="no real navigation adapter is implemented"):
-        RealNavigationAdapter()
-    config = make_config(navigation={"adapter": "real"})
-    with pytest.raises(NavigationNotConfiguredError):
-        RobotApplication(config)
 
 
 # ------------------------------------------------------------------ typed commands, parsing, validation
@@ -253,12 +250,23 @@ FAKE_ALIGN = textwrap.dedent(
     mode = sys.argv[1]
     assert "--yes" in sys.argv, "the adapter must skip the interactive prompt"
     if "--dry-run" in sys.argv:
+        if mode != "no_tag":
+            print("Current error: distance +1.0 cm, lateral -0.5 cm, heading +2.0 deg. Correcting: heading")
+        else:
+            print("Tag not usable yet (expected one tag, saw []). Will rotate CCW to find it")
         print("Dry run: no motion."); sys.exit(0)
-    def summary(state, reason=""):
-        with open("trial.jsonl", "w") as f:
+    def summary(state, reason="", name="trial.jsonl"):
+        with open(name, "w") as f:
             f.write(json.dumps({"event": "trial"}) + "\\n")
             f.write(json.dumps({"event": "summary", "state": state, "reason": reason, "steps": 3}) + "\\n")
-        print("Log: trial.jsonl")
+        print("Log: " + name)
+    if mode == "ready_after_retry":  # like --retries: a faulted attempt, then a retry that reaches BASE_READY
+        summary("FAULT", "orbit would take the tag out of view", "attempt0.jsonl")
+        print("Retry 1 of 3 in 2 s (Ctrl+C aborts)")
+        summary("BASE_READY", "", "attempt1.jsonl"); sys.exit(0)
+    if mode == "fault_after_retries":
+        summary("BASE_READY", "", "attempt0.jsonl")  # never happens for real; proves the last log is the one read
+        summary("FAULT", "tag lost", "attempt1.jsonl"); sys.exit(1)
     if mode == "ready":
         summary("BASE_READY"); sys.exit(0)
     if mode == "fault":
@@ -313,9 +321,20 @@ def test_align_adapter_maps_script_results(tmp_path):
     assert not align(tmp_path, "zero_without_ready").ready  # exit 0 alone is not BASE_READY
 
 
+def test_align_adapter_reads_the_last_attempt_when_the_script_retries(tmp_path):
+    retried = align(tmp_path, "ready_after_retry")
+    assert retried.ready and retried.stopped is True and retried.details["summary"]["log_path"].endswith("attempt1.jsonl")
+    assert not align(tmp_path, "fault_after_retries").ready
+
+
 def test_align_adapter_dry_run_is_marked_simulated(tmp_path):
     result = align(tmp_path, "ready", dry_run=True)
-    assert result.ready and result.simulated and "NOT moved" in result.reason
+    assert result.ready and result.simulated and "NOT moved" in result.reason and "heading +2.0 deg" in result.reason
+
+
+def test_align_adapter_dry_run_without_a_tag_in_view_is_not_a_measurement(tmp_path):
+    result = align(tmp_path, "no_tag", dry_run=True)
+    assert not result.ready and result.stopped is True and "saw []" in result.reason
 
 
 def test_align_adapter_timeout_asks_the_script_to_stop(tmp_path):
@@ -372,3 +391,29 @@ def test_rollout_adapter_maps_results_and_never_claims_cups_cleared(tmp_path):
     _, crash = rollout(tmp_path, "crash")
     assert not crash.completed and crash.stopped is None
     assert adapter.prepare_for_travel().performed is None  # the real adapter cannot stow the arms
+
+
+def test_align_adapter_refuses_to_start_while_another_program_holds_the_wheel_port(tmp_path):
+    """The room-map bridge keeps the wheel port open and writes zero velocities while it runs."""
+    import subprocess
+    port = tmp_path / "ttyFAKE"
+    port.write_text("")
+    holder = subprocess.Popen([sys.executable, "-c", f"f = open({str(port)!r}); import time; time.sleep(30)"])
+    try:
+        for _ in range(50):
+            if port_holders(str(port)):
+                break
+            time.sleep(0.05)
+        (tmp_path / "align_to_table.py").write_text(FAKE_ALIGN)
+        config = AlignToTableConfig(workdir=str(tmp_path), python=sys.executable, args=["ready", "--port", str(port)],
+                                    dry_run=False, timeout_s=10.0, stop_grace_s=1.0)
+        adapter = AlignToTableAdapter(config, tmp_path / "logs")
+        result = adapter.run("task_t", "table_B", [])
+        assert not result.ready and result.stopped is True and "stop_bridge.sh" in result.reason
+        assert not (tmp_path / "trial.jsonl").exists()  # the script never ran
+        assert any("in use" in problem for problem in adapter.preflight())
+        config.dry_run = True  # a dry-run never opens the wheels, so it is allowed
+        assert align(tmp_path, "ready", dry_run=True).ready
+    finally:
+        holder.terminate(); holder.wait()
+    assert port_holders(str(port)) == []

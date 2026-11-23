@@ -19,7 +19,8 @@ objects:
     vla_task: "pick up all the cups on the table"
 
 navigation:
-  adapter: mock            # mock | real ('real' is an unimplemented placeholder and fails at startup)
+  adapter: mock            # mock | http (the VLN navigation service; see config/vln_sim.yaml)
+  expected_execution_mode: simulation   # simulation | physical ('physical' needs the http adapter)
   ack_timeout_s: 5
   execution_timeout_s: 300
   cancel_timeout_s: 10
@@ -31,6 +32,7 @@ navigation:
     step_delay_s: 0.5
     capture_fails: false   # simulate "start pose could not be captured" (goal rejected, no motion)
     inject_stale: false    # also emit stale responses, which must be ignored
+    ready: true            # false: the readiness check fails, so CHECK_NAVIGATION stops the task
 
 adjustment:
   adapter: mock            # mock | align_to_table
