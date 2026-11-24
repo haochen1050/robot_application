@@ -627,6 +627,17 @@ def test_real_back_off_needs_the_wheel_port_from_navigation():
         make_config(back_off={"distance_m": 0.5})
 
 
+@pytest.mark.parametrize("match", [True, False])
+def test_return_can_skip_the_start_heading(fake, match):
+    rig = rig_for(fake, navigation={"return_match_heading": match})
+    report = rig.run(PICK)
+    assert report.success, report.summary()
+    outbound, back = fake.post_bodies()
+    assert "match_heading" not in outbound["target"]
+    expected = {"type": "SAVED_START", "id": f"{report.task_id}_start"}
+    assert back["target"] == (expected if match else {**expected, "match_heading": False})
+
+
 def test_unconfirmed_acquire_does_not_drive_back(fake):
     fake.health_extra = {"bridge_connected": True, "base_port_held": True}
     rig = rig_for(fake, navigation={"base_handover": True})

@@ -45,7 +45,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/robot-app doctor                              # configuration, Ollama, adapters
 .venv/bin/robot-app run "Pick up all cups at table B"   # full pipeline, everything mock
 .venv/bin/robot-app run "Go to table A"                 # navigation only
-.venv/bin/python -m pytest                              # 135 tests, no hardware
+.venv/bin/python -m pytest                              # 137 tests, no hardware
 ```
 
 `run` exits 0 on success and 1 on failure. `-v` prints every event, and each task is logged to
@@ -246,6 +246,11 @@ table room-map frees the wheel port, `align_to_table.py` aligns to the tag cube 
 to find it). After the travel check the base reverses 0.15 m straight back (`BACK_OFF`, `scripts/back_off.py`,
 open loop at 0.05 m/s with a verified stop) so the tray clears the table, then room-map takes the port back for
 the return leg. Put the cube on the table first.
+
+Back at the start, room-map turns the robot to the heading it had when the task began. With room-map
+`feature/robot-app-integration` from 2026-11-24 that final turn holds while the robot stays within
+`face_hold_radius` (0.30 m), so it no longer cycles between driving and turning near the start. To skip the
+turn and stop at the start spot facing however it arrives, set `navigation.return_match_heading: false`.
 
 ```bash
 .venv/bin/robot-app --config config/physical_adjust.yaml doctor

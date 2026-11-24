@@ -40,6 +40,9 @@ navigation:
   # Only the base moves in this config, so the bridge keeps the wheel port. Turn on to also exercise
   # RELEASE_BASE / ACQUIRE_BASE on a "Pick up" run (needs room-map feature/robot-app-integration).
   base_handover: false
+  # true: back at the start, turn to the heading the robot had when the task began. false: stop at the
+  # start spot facing however it arrived (no final turn).
+  return_match_heading: true
   ack_timeout_s: 5
   execution_timeout_s: 600     # deadline for one leg; generous for the low real-robot speeds
   cancel_timeout_s: 10

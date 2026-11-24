@@ -46,6 +46,9 @@ navigation:
   expected_execution_mode: physical
   # The bridge frees the wheel port for the alignment and takes it back for the return leg.
   base_handover: true
+  # true: back at the start, turn to the heading the robot had when the task began. false: stop at the
+  # start spot facing however it arrived (no final turn).
+  return_match_heading: true
   ack_timeout_s: 5
   execution_timeout_s: 600     # deadline for one leg; generous for the low real-robot speeds
   cancel_timeout_s: 10

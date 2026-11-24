@@ -48,6 +48,7 @@ def build_navigation(config: AppConfig) -> NavigationAdapter:
         base_url=http.base_url, regions_by_table=regions, request_execution_mode=nav.request_execution_mode,
         poll_interval_s=http.poll_interval_s, request_timeout_s=http.request_timeout_s,
         submit_retries=http.submit_retries, connection_loss_timeout_s=http.connection_loss_timeout_s,
+        return_match_heading=nav.return_match_heading,
     )
 
 

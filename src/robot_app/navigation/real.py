@@ -154,8 +154,10 @@ class HttpNavigationAdapter(NavigationAdapter):
         request_timeout_s: float = 5.0,
         submit_retries: int = 2,
         connection_loss_timeout_s: float = 10.0,
+        return_match_heading: bool = True,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.return_match_heading = return_match_heading
         self.regions_by_table = dict(regions_by_table)
         # "simulation" / "physical" (the expected mode) or "auto". See NavigationConfig.request_execution_mode.
         self.request_execution_mode = request_execution_mode
@@ -240,6 +242,8 @@ class HttpNavigationAdapter(NavigationAdapter):
             target = {"type": "REGION", "id": region}
         else:
             target = {"type": "SAVED_START", "id": request.target_id}
+            if not self.return_match_heading:  # sent only when off: the default body is unchanged
+                target["match_heading"] = False
         wire = {
             "api_version": API_VERSION,
             "task_id": request.task_id,

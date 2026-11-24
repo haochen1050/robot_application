@@ -79,6 +79,10 @@ class NavigationConfig(_Section):
     # adjustment and the VLA can drive the base, and to take it back (POST /base/acquire) before returning.
     # Needs the room-map robot-app integration branch. Required for a physical run with real stages.
     base_handover: bool = False
+    # Back at the saved start, turn to the heading the robot had when the task began. False sends
+    # target.match_heading: false: it stops at the start spot facing however it arrived (no final turn).
+    # Needs room-map feature/robot-app-integration from 2026-11-24; an older service ignores the field.
+    return_match_heading: bool = True
     mock: MockNavigationConfig = Field(default_factory=MockNavigationConfig)
     http: HttpNavigationConfig = Field(default_factory=HttpNavigationConfig)
 

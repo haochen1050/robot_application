@@ -297,7 +297,7 @@ is. When a fine-tuned checkpoint exists, its training data decides the placement
 
 ## Test results
 
-`.venv/bin/python -m pytest`: **135 passed** in about 45 s (Python 3.12, 2026-11-24). One runs the 10 tests of the
+`.venv/bin/python -m pytest`: **137 passed** in about 45 s (Python 3.12, 2026-11-24). One runs the 10 tests of the
 head-less robot plugin inside the XLeRobot environment. One calls the real Ollama server and is skipped if it is
 not available. Four run the real room-map `web/nav_api.py` and are skipped if room-map or its `.venv` is missing.
 
