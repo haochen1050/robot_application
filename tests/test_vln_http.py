@@ -439,6 +439,8 @@ def test_shipped_physical_adjust_config_hands_the_wheel_port_to_the_real_alignme
     assert config.verification.cups_cleared == "operator" and config.verification.travel_ready == "operator"
     for table in config.tables.values():
         assert "--tag-mount" in table.adjustment_args
+    assert config.back_off.adapter == "wheels" and config.back_off.distance_m == 0.15
+    assert config.back_off.wheels.port == "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14114980-if00"
     config = config.model_copy(update={"log_dir": str(tmp_path / "logs"), "runtime_dir": str(tmp_path / "runtime")})
     with pytest.raises(Exception, match="confirm-real-motion"):
         RobotApplication(config)
@@ -573,6 +575,56 @@ def test_ctrl_c_at_the_table_is_reported_with_the_port_left_released(fake, recov
     assert len(fake.post_bodies()) == 1
     assert report.base_port and "WHEEL PORT" in report.summary()
     assert report.motion_blocked is None
+
+
+def test_back_off_runs_after_travel_is_confirmed_while_the_port_is_released(fake):
+    fake.health_extra = {"bridge_connected": True, "base_port_held": True}
+    config = http_config(fake.url, {"base_handover": True}, back_off={"adapter": "mock", "distance_m": 0.15})
+    rig = rig_for(fake, config=config)
+    port_during_back_off = []
+    original = rig.back_off.run
+    rig.back_off.run = lambda task_id: (port_during_back_off.append(fake.base_port_held), original(task_id))[1]
+    asked = []
+    rig.travel.confirm = lambda question: (asked.append(question), rig.calls.append("ask_travel_ready"), True)[2]
+    report = rig.run(PICK)
+    assert report.success, report.summary()
+    assert rig.stage_names(report) == ["START_TASK", "CHECK_NAVIGATION", "NAVIGATE_TO_TABLE", "RELEASE_BASE",
+                                       *STAGES_AFTER_OUTBOUND, "BACK_OFF", "ACQUIRE_BASE", "RETURN_TO_START"]
+    assert rig.calls[-2:] == ["ask_travel_ready", "back_off"]
+    assert port_during_back_off == [False]  # the bridge had let go of the wheels
+    assert "reverse 0.15 m" in asked[0]
+    assert "back-off" in config.mock_components()
+
+
+@pytest.mark.parametrize("outcome, blocked", [("fault", False), ("stop_unconfirmed", True)])
+def test_failed_back_off_does_not_drive_back(fake, outcome, blocked):
+    fake.health_extra = {"bridge_connected": True, "base_port_held": True}
+    config = http_config(fake.url, {"base_handover": True},
+                         back_off={"adapter": "mock", "mock": {"outcome": outcome}},
+                         recovery={"return_after_manipulation_failure": True})
+    rig = rig_for(fake, config=config)
+    report = rig.run(PICK)
+    assert not report.success and report.failed_stage == "BACK_OFF"
+    assert len(fake.post_bodies()) == 1 and fake.base_requests == ["release"]  # no acquire, no return goal
+    assert (report.motion_blocked is not None) is blocked
+    assert report.base_port is not None
+
+
+def test_real_back_off_needs_the_wheel_port_from_navigation():
+    common = dict(
+        tables={"table_B": {"navigation_region": "computer_table"}},
+        adjustment={"adapter": "mock"}, vla={"adapter": "mock"}, back_off={"adapter": "wheels"},
+        safety={"allow_real_motion": True}, verification={"cups_cleared": "operator", "travel_ready": "operator"},
+    )
+    with pytest.raises(ValueError, match="base_handover"):
+        make_config(navigation={"adapter": "http", "expected_execution_mode": "physical"}, **common)
+    with pytest.raises(ValueError, match="simulation"):
+        make_config(navigation={"adapter": "http", "base_handover": True}, **common)
+    config = make_config(navigation={"adapter": "http", "expected_execution_mode": "physical", "base_handover": True},
+                         **common)
+    assert config.back_off_moves_robot and config.moves_robot
+    with pytest.raises(ValueError):
+        make_config(back_off={"distance_m": 0.5})
 
 
 def test_unconfirmed_acquire_does_not_drive_back(fake):

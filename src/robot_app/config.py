@@ -143,6 +143,35 @@ class VlaConfig(_Section):
     lerobot_rollout: LerobotRolloutConfig = Field(default_factory=LerobotRolloutConfig)
 
 
+class MockBackOffConfig(_Section):
+    outcome: Literal["done", "fault", "stop_unconfirmed"] = "done"
+    duration_s: float = 0.2
+
+
+class WheelBackOffConfig(_Section):
+    """Runs scripts/back_off.py with the XLeRobot Python; it opens the wheel port itself."""
+
+    python: str = "/home/hche984/determ/XLeRobot/.venv/bin/python"
+    script: str = str(Path(__file__).resolve().parents[2] / "scripts" / "back_off.py")
+    port: str = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14114980-if00"
+    speed_mps: float = Field(0.05, gt=0, le=0.08)
+    timeout_s: float = 30.0
+    stop_grace_s: float = 10.0
+
+
+class BackOffConfig(_Section):
+    """Reverse straight back (-x) before the return leg, so the robot clears the table before it turns.
+
+    'off': no back-off stage. 'mock': simulated. 'wheels': real, needs the wheel port (navigation.base_handover
+    with physical navigation).
+    """
+
+    adapter: Literal["off", "mock", "wheels"] = "off"
+    distance_m: float = Field(0.15, gt=0, le=0.30)
+    mock: MockBackOffConfig = Field(default_factory=MockBackOffConfig)
+    wheels: WheelBackOffConfig = Field(default_factory=WheelBackOffConfig)
+
+
 Answer = Literal["yes", "no", "unknown"]
 
 
@@ -178,6 +207,7 @@ class AppConfig(_Section):
     navigation: NavigationConfig = Field(default_factory=NavigationConfig)
     adjustment: AdjustmentConfig = Field(default_factory=AdjustmentConfig)
     vla: VlaConfig = Field(default_factory=VlaConfig)
+    back_off: BackOffConfig = Field(default_factory=BackOffConfig)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     recovery: RecoveryConfig = Field(default_factory=RecoveryConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
@@ -193,12 +223,16 @@ class AppConfig(_Section):
         return self.vla.adapter == "lerobot_rollout"
 
     @property
+    def back_off_moves_robot(self) -> bool:
+        return self.back_off.adapter == "wheels"
+
+    @property
     def navigation_moves_robot(self) -> bool:
         return self.navigation.expected_execution_mode is ExecutionMode.PHYSICAL
 
     @property
     def moves_robot(self) -> bool:
-        return self.navigation_moves_robot or self.adjustment_moves_robot or self.vla_moves_robot
+        return self.navigation_moves_robot or self.adjustment_moves_robot or self.vla_moves_robot or self.back_off_moves_robot
 
     def navigation_region(self, table_id: str) -> str:
         """Where navigation is sent for a table: its navigation_region, else (mock only) the table id."""
@@ -230,13 +264,13 @@ class AppConfig(_Section):
                 "safety.allow_real_stages_without_navigation_motion is a bench override for MOCK navigation "
                 "only (robot placed at the table by hand). Remove it when navigation.adapter is 'http'."
             )
-        real_stages = self.adjustment_moves_robot or self.vla_moves_robot
+        real_stages = self.adjustment_moves_robot or self.vla_moves_robot or self.back_off_moves_robot
         if not self.navigation_moves_robot and real_stages and not bench:
             if nav.adapter == "http":
                 raise ValueError(
                     "navigation runs in 'simulation' mode (virtual robot only), so the real robot is never "
-                    "driven to the table: real adjustment and VLA are refused. Use the mock adjustment (or "
-                    "align_to_table with dry_run: true) and the mock VLA."
+                    "driven to the table: real adjustment, VLA and back-off are refused. Use the mock adjustment "
+                    "(or align_to_table with dry_run: true), the mock VLA and a mock or no back-off."
                 )
             raise ValueError(
                 "real adjustment or VLA with mock navigation: the robot is not driven to the table. If it is "
@@ -251,7 +285,7 @@ class AppConfig(_Section):
                 )
         if self.navigation_moves_robot and real_stages and not nav.base_handover:
             raise ValueError(
-                "physical navigation with a real adjustment or VLA needs navigation.base_handover: true. The "
+                "physical navigation with a real adjustment, VLA or back-off needs navigation.base_handover: true. The "
                 "room-map bridge holds the wheel port and writes zero speed to it many times a second, so "
                 "nothing else can drive the base until navigation releases it."
             )
@@ -277,6 +311,8 @@ class AppConfig(_Section):
             out.append("adjustment (dry-run: measures only)")
         if self.vla.adapter == "mock":
             out.append("vla")
+        if self.back_off.adapter == "mock":
+            out.append("back-off")
         if self.verification.cups_cleared == "simulated":
             out.append("cups-cleared verification")
         if self.verification.travel_ready == "simulated":

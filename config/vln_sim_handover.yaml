@@ -55,6 +55,10 @@ adjustment:
     outcome: ready
     duration_s: 20             # time to run `fuser /dev/ttyACM0` while the port is released
 
+back_off:
+  adapter: mock            # simulated: the virtual robot cannot be reversed by the app
+  distance_m: 0.15
+
 vla:
   adapter: mock
   mock:

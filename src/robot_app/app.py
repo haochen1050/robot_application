@@ -8,10 +8,13 @@ from typing import Optional
 from .adapters import (
     AdjustmentAdapter,
     AlignToTableAdapter,
+    BackOffAdapter,
     LerobotRolloutAdapter,
     MockAdjustmentAdapter,
+    MockBackOffAdapter,
     MockVlaAdapter,
     VlaAdapter,
+    WheelBackOffAdapter,
 )
 from .commands import Command
 from .config import AppConfig
@@ -60,6 +63,14 @@ def build_vla(config: AppConfig) -> VlaAdapter:
     return LerobotRolloutAdapter(config.vla.lerobot_rollout, Path(config.log_dir) / "subprocess")
 
 
+def build_back_off(config: AppConfig) -> Optional[BackOffAdapter]:
+    if config.back_off.adapter == "off":
+        return None
+    if config.back_off.adapter == "mock":
+        return MockBackOffAdapter(config.back_off)
+    return WheelBackOffAdapter(config.back_off, Path(config.log_dir) / "subprocess")
+
+
 def build_operator(mode: str, simulated_answer: str) -> Operator:
     return ConsoleOperator() if mode == "operator" else FixedOperator(answer_from_config(simulated_answer))
 
@@ -70,19 +81,21 @@ class RobotApplication:
         self.config = config
         if config.moves_robot and not (config.safety.allow_real_motion and confirm_real_motion):
             raise RealMotionNotConfirmedError(
-                "This configuration can move the real robot (physical navigation, or adjustment and/or VLA "
-                "that are not mock). That needs both safety.allow_real_motion: true in the configuration and "
+                "This configuration can move the real robot (physical navigation, or adjustment, VLA or "
+                "back-off that are not mock). That needs both safety.allow_real_motion: true in the configuration and "
                 "--confirm-real-motion on the command line."
             )
         self.navigation = build_navigation(config)
         self.adjustment = build_adjustment(config)
         self.vla = build_vla(config)
+        self.back_off = build_back_off(config)
         self.block = MotionBlock(config.runtime_dir)
         self.orchestrator = Orchestrator(
             config, self.navigation, self.adjustment, self.vla,
             cleared_operator=build_operator(config.verification.cups_cleared, config.verification.simulated_cups_cleared),
             travel_operator=build_operator(config.verification.travel_ready, config.verification.simulated_travel_ready),
             slot=TaskSlot(config.runtime_dir), block=self.block, log_dir=config.log_dir,
+            back_off=self.back_off,
         )
         self._parser = parser
 
@@ -103,7 +116,8 @@ class RobotApplication:
             lines.append("*** REAL ROBOT MOTION IS ENABLED for: "
                          + ", ".join(n for n, on in (("navigation", config.navigation_moves_robot),
                                                      ("adjustment", config.adjustment_moves_robot),
-                                                     ("vla", config.vla_moves_robot)) if on)
+                                                     ("vla", config.vla_moves_robot),
+                                                     ("back-off", config.back_off_moves_robot)) if on)
                          + " ***")
         expected = config.navigation.expected_execution_mode.value
         lines += [
@@ -112,6 +126,7 @@ class RobotApplication:
             + (" [REAL MOTION]" if config.navigation_moves_robot else " (virtual robot only, no real base motion)"),
             f"  adjustment : {self.adjustment.describe()}",
             f"  vla        : {self.vla.describe()}",
+            f"  back-off   : {self.back_off.describe() if self.back_off else 'off (the return leg starts where the robot stands)'}",
             f"  cups check : {self.config.verification.cups_cleared}",
             f"  travel chk : {self.config.verification.travel_ready}",
             f"  parser     : Ollama {self.config.ollama.model} at {self.config.ollama.base_url}",

@@ -13,6 +13,7 @@ Full pipeline for "pick up all <object> at <table>":
   7. run the VLA rollout
   8. verify all target objects are cleared (separate from the rollout finishing)
   9. prepare for travel and confirm readiness
+     (with back_off) reverse straight back a short distance, clear of the table
      (with navigation.base_handover) ask navigation to take the wheel port back
   10. request navigation back to the saved start reference
   11. wait for confirmed arrival and stopping
@@ -30,7 +31,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
-from .adapters import AdjustmentAdapter, VlaAdapter
+from .adapters import AdjustmentAdapter, BackOffAdapter, VlaAdapter
 from .commands import Command, NavigateCommand, PickUpAllCommand
 from .config import AppConfig
 from .interlock import MotionBlock, TaskSlot
@@ -63,6 +64,7 @@ class Stage(str, Enum):
     VLA_PICK = "VLA_PICK"
     VERIFY_CLEARED = "VERIFY_CLEARED"
     PREPARE_FOR_TRAVEL = "PREPARE_FOR_TRAVEL"
+    BACK_OFF = "BACK_OFF"
     ACQUIRE_BASE = "ACQUIRE_BASE"
     RETURN_TO_START = "RETURN_TO_START"
 
@@ -147,8 +149,10 @@ class Orchestrator:
         slot: Optional[TaskSlot] = None,
         block: Optional[MotionBlock] = None,
         log_dir: Optional[str] = None,
+        back_off: Optional[BackOffAdapter] = None,
     ) -> None:
         self.config = config
+        self.back_off = back_off
         self.navigation = navigation
         self.adjustment = adjustment
         self.vla = vla
@@ -421,9 +425,12 @@ class Orchestrator:
         log.event("travel_preparation", {"performed": preparation.performed, "note": preparation.note})
         if preparation.performed is False:
             raise _StageFailed(Stage.PREPARE_FOR_TRAVEL, f"could not prepare for travel: {preparation.note}", self.vla.is_mock)
-        ready = self.travel_operator.confirm(
-            f"{preparation.note} Are the arms stowed and is the robot clear of the table and safe to drive?"
-        )
+        if self.back_off is not None:
+            question = (f"{preparation.note} Are the arms stowed, is it safe to reverse "
+                        f"{self.config.back_off.distance_m:.2f} m straight back, and then to drive?")
+        else:
+            question = f"{preparation.note} Are the arms stowed and is the robot clear of the table and safe to drive?"
+        ready = self.travel_operator.confirm(question)
         log.event("travel_ready_check", {"answer": ready, "source": "simulated" if self.travel_operator.simulated else "operator"})
         if ready is not True:
             why = "the robot is not ready for travel" if ready is False else "travel readiness is unknown"
@@ -431,6 +438,20 @@ class Orchestrator:
         self._record(report, log, Stage.PREPARE_FOR_TRAVEL, "ok",
                      f"ready for travel ({'simulated answer' if self.travel_operator.simulated else 'confirmed by the operator'})",
                      self.travel_operator.simulated)
+
+    def _back_off(self, report: TaskReport, log: TaskLog) -> None:
+        """Reverse straight back so the tray clears the table before navigation turns the robot."""
+        self._stage = Stage.BACK_OFF
+        log.event("back_off_started", {"adapter": self.back_off.describe(), "distance_m": self.config.back_off.distance_m})
+        result = self.back_off.run(report.task_id)
+        log.event("back_off_finished", {"done": result.done, "stopped": result.stopped, "reason": result.reason,
+                                        "simulated": result.simulated, "details": result.details})
+        if result.stopped is not True:
+            self._block(report.task_id, log, f"back-off: base stop not confirmed ({result.reason})")
+            raise _StageFailed(Stage.BACK_OFF, result.reason, result.simulated)
+        if not result.done:
+            raise _StageFailed(Stage.BACK_OFF, result.reason, result.simulated)
+        self._record(report, log, Stage.BACK_OFF, "ok", result.reason, result.simulated)
 
     def _release_base(self, report: TaskReport, log: TaskLog) -> None:
         self._stage = Stage.RELEASE_BASE
@@ -471,6 +492,8 @@ class Orchestrator:
                 f"start reference '{start.reference_id}' is no longer valid; not substituting any other location",
                 self._nav_simulated,
             )
+        if self.back_off is not None:
+            self._back_off(report, log)
         if self._base_released:
             self._acquire_base(report, log)
         request = NavigationRequest(

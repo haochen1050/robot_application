@@ -6,7 +6,7 @@ from typing import Optional
 
 import pytest
 
-from robot_app.adapters import MockAdjustmentAdapter, MockVlaAdapter
+from robot_app.adapters import MockAdjustmentAdapter, MockBackOffAdapter, MockVlaAdapter
 from robot_app.commands import NavigateCommand, PickUpAllCommand
 from robot_app.config import AppConfig, MockAdjustmentConfig, MockVlaConfig
 from robot_app.interlock import MotionBlock, TaskSlot
@@ -74,6 +74,11 @@ class Rig:
                 rig.calls.append("prepare_for_travel")
                 return super().prepare_for_travel()
 
+        class BackOff(MockBackOffAdapter):
+            def run(self, task_id):
+                rig.calls.append("back_off")
+                return super().run(task_id)
+
         class Asked(FixedOperator):
             def __init__(self, name, answer):
                 super().__init__(answer)
@@ -92,12 +97,16 @@ class Rig:
         )
         self.adjust = Adjust(MockAdjustmentConfig(outcome=adjustment, duration_s=0))
         self.vla = Vla(MockVlaConfig(outcome=vla, duration_s=0))
+        self.back_off = None
+        if self.config.back_off.adapter == "mock":
+            self.back_off = BackOff(self.config.back_off.model_copy(
+                update={"mock": self.config.back_off.mock.model_copy(update={"duration_s": 0})}))
         self.cleared = Asked("ask_cleared", cleared)
         self.travel = Asked("ask_travel_ready", travel_ready)
         self.block = MotionBlock(None)
         self.slot = TaskSlot(None)
         self.orchestrator = Orchestrator(self.config, self.nav, self.adjust, self.vla, self.cleared, self.travel,
-                                         slot=self.slot, block=self.block, log_dir=None)
+                                         slot=self.slot, block=self.block, log_dir=None, back_off=self.back_off)
 
     def run(self, command=PICK):
         return self.orchestrator.run(command)

@@ -151,6 +151,21 @@ def cmd_doctor(args) -> int:
                 line(False, problem)
             else:
                 print(f"  [--] {problem}")
+    print("Back-off before the return leg")
+    if config.back_off.adapter == "off":
+        print("  [--] off: the return leg starts where the robot stands at the table")
+    elif config.back_off.adapter == "mock":
+        line(True, f"MOCK: {config.back_off.distance_m:.2f} m straight back (simulated, no robot motion)")
+    else:
+        from .adapters import WheelBackOffAdapter
+
+        handover = config.navigation.base_handover
+        line(True, f"REAL: {config.back_off.distance_m:.2f} m straight back (-x) at "
+                   f"{config.back_off.wheels.speed_mps:.2f} m/s on {config.back_off.wheels.port}")
+        if handover:
+            print("  [--] wheel port: navigation frees it at RELEASE_BASE; checked again just before the back-off")
+        for problem in WheelBackOffAdapter(config.back_off, Path(config.log_dir)).preflight(port_released_first=handover):
+            line(False, problem)
     blocked = MotionBlock(config.runtime_dir).get()
     print("Motion block")
     line(blocked is None, "not set" if blocked is None else f"SET by {blocked.get('task_id')}: {blocked.get('reason')}")

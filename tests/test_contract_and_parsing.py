@@ -419,3 +419,130 @@ def test_align_adapter_refuses_to_start_while_another_program_holds_the_wheel_po
     finally:
         holder.terminate(); holder.wait()
     assert port_holders(str(port)) == []
+
+
+FAKE_BACK_OFF = """import sys
+mode = open(sys.argv[0] + '.mode').read().strip()
+print(' '.join(sys.argv[1:]))
+if mode == 'done':
+    print('BACKED_OFF commanded 0.150 m in 3.00 s; stop confirmed'); sys.exit(0)
+if mode == 'refused':
+    print('REFUSED: could not open the wheel bus'); sys.exit(1)
+if mode == 'unconfirmed':
+    sys.exit(2)
+raise RuntimeError('crash')
+"""
+
+
+def test_wheel_back_off_adapter_reads_the_script_result(tmp_path):
+    from robot_app.adapters import WheelBackOffAdapter
+    from robot_app.config import BackOffConfig
+
+    script = tmp_path / "back_off.py"
+    script.write_text(FAKE_BACK_OFF)
+    port = tmp_path / "ttyFREE"
+    port.write_text("")
+    config = BackOffConfig(adapter="wheels", distance_m=0.15,
+                           wheels={"python": sys.executable, "script": str(script), "port": str(port)})
+    adapter = WheelBackOffAdapter(config, tmp_path / "logs")
+    assert adapter.preflight() == []
+    expected = {"done": (True, True), "refused": (False, True), "unconfirmed": (False, False), "crash": (False, None)}
+    for mode, (done, stopped) in expected.items():
+        (tmp_path / "back_off.py.mode").write_text(mode)
+        result = adapter.run(f"task_{mode}")
+        assert (result.done, result.stopped) == (done, stopped), (mode, result)
+    assert "--distance 0.15 --speed 0.05" in (tmp_path / "logs" / "task_done_back_off.log").read_text()
+
+
+def test_wheel_back_off_refuses_while_another_program_holds_the_port(tmp_path):
+    import subprocess
+    from robot_app.adapters import WheelBackOffAdapter
+    from robot_app.config import BackOffConfig
+
+    port = tmp_path / "ttyFAKE"
+    port.write_text("")
+    script = tmp_path / "back_off.py"
+    script.write_text(FAKE_BACK_OFF)
+    (tmp_path / "back_off.py.mode").write_text("done")
+    holder = subprocess.Popen([sys.executable, "-c", f"f = open({str(port)!r}); import time; time.sleep(30)"])
+    try:
+        for _ in range(50):
+            if port_holders(str(port)):
+                break
+            time.sleep(0.05)
+        config = BackOffConfig(adapter="wheels", wheels={"python": sys.executable, "script": str(script), "port": str(port)})
+        adapter = WheelBackOffAdapter(config, tmp_path / "logs")
+        result = adapter.run("task_busy")
+        assert not result.done and result.stopped is True and "NOT moved" in result.reason
+        assert not (tmp_path / "logs" / "task_busy_back_off.log").exists()  # the script never ran
+        assert any("in use" in p for p in adapter.preflight())
+        assert not any("in use" in p for p in adapter.preflight(port_released_first=True))
+    finally:
+        holder.terminate(); holder.wait()
+
+
+FAKE_BASE_PACKAGE = """
+import json, os
+LOG = os.environ['FAKE_BASE_LOG']
+BASE_RADIUS_M = 0.125
+WHEEL_RADIUS_M = 0.05
+
+def _log(*event):
+    with open(LOG, 'a') as f:
+        f.write(json.dumps(event) + '\\n')
+
+class BaseStopError(RuntimeError):
+    pass
+
+class BaseLimits:
+    def __init__(self, **kw):
+        _log('limits', kw)
+
+class _Result:
+    confirmed = os.environ.get('FAKE_STOP', 'ok') == 'ok'
+    elapsed_s = 3.0
+
+class BaseController:
+    def __init__(self, bus, **kw):
+        pass
+    def move_base_for(self, vx, vy, omega, duration):
+        _log('move', vx, vy, omega, duration)
+        if not _Result.confirmed:
+            raise BaseStopError('stop not confirmed')
+        return _Result()
+    def stop_base(self):
+        _log('stop')
+        return _Result()
+
+class _Bus:
+    def disconnect(self, disable_torque):
+        _log('disconnect', disable_torque)
+
+def open_wheel_bus(port):
+    _log('open', port)
+    return _Bus()
+"""
+
+
+@pytest.mark.parametrize("stop, code", [("ok", 0), ("fail", 2)])
+def test_back_off_script_reverses_along_minus_x_and_always_stops(tmp_path, stop, code):
+    import os
+    import subprocess
+    from pathlib import Path
+
+    package = tmp_path / "xlerobot_table_alignment" / "base"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").write_text("")
+    (package / "__init__.py").write_text(FAKE_BASE_PACKAGE)
+    log = tmp_path / "calls.jsonl"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "back_off.py"
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "FAKE_BASE_LOG": str(log), "FAKE_STOP": stop}
+    done = subprocess.run([sys.executable, str(script), "--port", "/dev/fake", "--distance", "0.15", "--speed", "0.05"],
+                          env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == code, done.stdout + done.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls[0] == ["open", "/dev/fake"]
+    assert calls[1] == ["limits", {"max_vx_mps": 0.05, "max_vy_mps": 0.0, "max_omega_degps": 0.0, "max_pulse_s": pytest.approx(3.0)}]
+    assert calls[2][:4] == ["move", -0.05, 0.0, 0.0] and calls[2][4] == pytest.approx(3.0)
+    assert calls[-2:] == [["stop"], ["disconnect", True]]
+    assert ("BACKED_OFF" in done.stdout) is (code == 0)

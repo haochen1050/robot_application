@@ -45,7 +45,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/robot-app doctor                              # configuration, Ollama, adapters
 .venv/bin/robot-app run "Pick up all cups at table B"   # full pipeline, everything mock
 .venv/bin/robot-app run "Go to table A"                 # navigation only
-.venv/bin/python -m pytest                              # 127 tests, no hardware
+.venv/bin/python -m pytest                              # 135 tests, no hardware
 ```
 
 `run` exits 0 on success and 1 on failure. `-v` prints every event, and each task is logged to
@@ -78,6 +78,7 @@ For "Pick up all cups at table B":
 7. Run the VLA cup picking.
 8. Verify that all cups are cleared. A finished rollout does not count.
 9. Prepare the robot for travel.
+   With `back_off` configured, reverse straight back (0.15 m by default) so the tray clears the table.
 10. Navigate back to the saved starting pose.
 11. Wait for confirmed arrival, stopping and control release.
 12. Report overall success.
@@ -193,7 +194,8 @@ cd ~/determ/robot_application
 .venv/bin/robot-app --config config/vln_sim_handover.yaml -v run "Pick up all cups at the coffee table"
 ```
 
-Expected stages: `NAVIGATE_TO_TABLE`, `RELEASE_BASE`, the table stages, `ACQUIRE_BASE`, `RETURN_TO_START`. Return
+Expected stages: `NAVIGATE_TO_TABLE`, `RELEASE_BASE`, the table stages, `BACK_OFF` (simulated),
+`ACQUIRE_BASE`, `RETURN_TO_START`. Return
 to v1.1.0 the same way with `git checkout feature/vln-navigation-api`.
 
 ### 2b. Real table alignment, robot placed by hand
@@ -241,7 +243,9 @@ the handover on a "Pick up" run.
 
 `config/physical_adjust.yaml` adds the real alignment between the physical legs, with `base_handover` on: at the
 table room-map frees the wheel port, `align_to_table.py` aligns to the tag cube (it may rotate up to 360 degrees
-to find it), and room-map takes the port back for the return leg. Put the cube on the table first.
+to find it). After the travel check the base reverses 0.15 m straight back (`BACK_OFF`, `scripts/back_off.py`,
+open loop at 0.05 m/s with a verified stop) so the tray clears the table, then room-map takes the port back for
+the return leg. Put the cube on the table first.
 
 ```bash
 .venv/bin/robot-app --config config/physical_adjust.yaml doctor

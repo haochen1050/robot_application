@@ -3,7 +3,8 @@
 # Navigation drives the REAL base (room-map armed, tracking live). At the table the app asks room-map to free
 # the wheel port (RELEASE_BASE), then runs the real align_to_table.py, which moves the base in short pulses and
 # may rotate up to 360 deg to search for the tag cube. The VLA is MOCK. Cups-cleared and travel-readiness are
-# asked of the operator. room-map then takes the port back (ACQUIRE_BASE) and drives back to the start.
+# asked of the operator. The base then reverses 0.15 m straight back (BACK_OFF) so the tray clears the table,
+# room-map takes the port back (ACQUIRE_BASE) and drives back to the start.
 #
 # Before running, as for physical_nav.yaml, plus:
 #   - room-map on feature/robot-app-integration (needs /base/release and /base/acquire)
@@ -68,6 +69,13 @@ adjustment:
            "--no-head", "--axes", "distance,heading,lateral", "--search-direction", "cw", "--retries", "3"]
     dry_run: false         # true = measure only, the base does not move during alignment
     timeout_s: 240         # four attempts of up to about a minute each
+
+back_off:
+  adapter: wheels          # off | mock | wheels
+  distance_m: 0.15         # straight back (-x), so the tray clears the table before navigation turns
+  wheels:
+    port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14114980-if00
+    speed_mps: 0.05        # 3 s for 0.15 m, open loop
 
 vla:
   adapter: mock
