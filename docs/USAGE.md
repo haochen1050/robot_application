@@ -189,8 +189,8 @@ configuration, provided the robot is disarmed.
 
 1. In the room-map UI, confirm that the robot is **disarmed**. Keep it disarmed for the whole run. Disarmed makes
    the service's effective mode `simulation`.
-2. Confirm with the navigation developer that `table_A` is `coffee_table` and `table_B` is `computer_table`. If
-   not, change `tables.<id>.navigation_region` in `config/vln_sim.yaml`.
+2. The tables are named as in the dashboard: "coffee table" and "computer table" (ids `coffee_table` and
+   `computer_table`, which are also their region ids).
 3. Run the read-only check. It sends `GET /health` and `GET /regions` and nothing else.
 
    ```bash
@@ -202,14 +202,14 @@ configuration, provided the robot is disarmed.
 4. Send one navigation-only goal and watch the virtual robot in the room-map UI.
 
    ```bash
-   .venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to table B"
+   .venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to the computer table"
    ```
 
 5. Run the full command. Navigation captures the start pose, drives the virtual robot to the table, waits through
    the mock stages, then drives it back to the captured pose.
 
    ```bash
-   .venv/bin/robot-app --config config/vln_sim.yaml -v run "Pick up all cups at table B"
+   .venv/bin/robot-app --config config/vln_sim.yaml -v run "Pick up all cups at the computer table"
    ```
 
 What to watch:
@@ -288,7 +288,7 @@ the script, which stops the base. With `--retries`, only the last attempt's resu
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest              # 121 tests, about 45 s, no hardware
+.venv/bin/python -m pytest              # 127 tests, about 45 s, no hardware
 .venv/bin/python -m pytest -m "not ollama"   # skip the one test that calls the real Ollama server
 ```
 

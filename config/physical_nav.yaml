@@ -1,0 +1,79 @@
+# FIRST PHYSICAL NAVIGATION RUN: the VLN service drives the REAL base. Supervised only.
+#
+# Navigation is physical (room-map armed, external tracking live). Adjustment and VLA are MOCK: nothing but the
+# base moves. Cups-cleared and travel-readiness are asked of the operator.
+#
+# Before running (see README "Running it on the DGX"):
+#   - room-map and the bridge running (~/determ/room-map-v1.0.0/start_roommap.sh, start_bridge.sh)
+#   - the external tracker sending poses; TRACKING enabled (External), pose and heading checked
+#   - low speeds set in ROBOT > TUNING; the same goal tried once from the dashboard
+#   - the area clear, a hand on the power cutoff; then ARM in the dashboard
+#
+#   .venv/bin/robot-app --config config/physical_nav.yaml doctor      # read-only; ready needs ARM on
+#   .venv/bin/robot-app --config config/physical_nav.yaml --confirm-real-motion -v run "Go to the coffee table"
+#
+# Stop: Ctrl-C here first (the leg is cancelled and the stop confirmed), then STOP in the dashboard if needed.
+
+ollama:
+  base_url: http://localhost:11434
+  model: qwen3:8b
+  timeout_s: 60
+
+tables:
+  # Named as in the room-map dashboard; each id is its region id (GET /regions).
+  coffee_table:
+    navigation_region: coffee_table
+  computer_table:
+    navigation_region: computer_table
+
+objects:
+  cup:
+    aliases: ["cup", "cups", "mug", "mugs"]
+    vla_task: "pick up all the cups on the table"
+
+navigation:
+  adapter: http
+  # The run is refused (CHECK_NAVIGATION) unless GET /health reports this mode, and any operation the service
+  # runs in another mode is cancelled.
+  # The run is refused unless the service reports physical (ARM on), tracking_live and base_port_held.
+  expected_execution_mode: physical
+  # Only the base moves in this config, so the bridge keeps the wheel port. Turn on to also exercise
+  # RELEASE_BASE / ACQUIRE_BASE on a "Pick up" run (needs room-map feature/robot-app-integration).
+  base_handover: false
+  ack_timeout_s: 5
+  execution_timeout_s: 600     # deadline for one leg; generous for the low real-robot speeds
+  cancel_timeout_s: 10
+  max_response_age_s: 5        # needs the service clock and this machine's clock within this margin
+  http:
+    base_url: http://localhost:8000/api/v1   # already includes /api/v1
+    poll_interval_s: 0.5
+    request_timeout_s: 5
+    submit_retries: 2          # same operation_id and identical body on every retry
+    connection_loss_timeout_s: 10
+    request_mode: expected     # expected | auto. 'expected' sends "physical": the service refuses the goal
+                               # without moving if the robot is disarmed (simulation).
+
+adjustment:
+  adapter: mock
+  mock:
+    outcome: ready
+    duration_s: 0.5
+
+vla:
+  adapter: mock
+  mock:
+    outcome: completed
+    duration_s: 0.5
+
+verification:
+  cups_cleared: operator
+  travel_ready: operator
+
+recovery:
+  return_after_manipulation_failure: false
+
+safety:
+  allow_real_motion: true      # and --confirm-real-motion on the command line
+
+log_dir: logs
+runtime_dir: runtime

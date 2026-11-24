@@ -400,7 +400,48 @@ def test_shipped_vln_sim_config_is_simulation_with_mock_stages():
     assert config.navigation.expected_execution_mode is ExecutionMode.SIMULATION
     assert config.navigation.request_execution_mode == "simulation"
     assert not config.moves_robot and config.adjustment.adapter == "mock" and config.vla.adapter == "mock"
-    assert {t: config.navigation_region(t) for t in config.tables} == {"table_A": "coffee_table", "table_B": "computer_table"}
+    assert {t: config.navigation_region(t) for t in config.tables} == {"coffee_table": "coffee_table", "computer_table": "computer_table"}
+
+
+@pytest.mark.parametrize("name", ["vln_sim", "vln_sim_handover", "physical_nav", "physical_adjust"])
+def test_shipped_vln_configs_use_the_dashboard_table_names(name):
+    from robot_app.commands import ParsedIntent
+    from robot_app.validation import validate
+    config = load_config(f"config/{name}.yaml")
+    assert set(config.tables) == {"coffee_table", "computer_table"}
+    pick = validate(ParsedIntent(intent="pick_up", table="coffee table", object="cup", quantity="all"),
+                    "Pick up all cups at the coffee table", config)
+    assert pick.ok and pick.command.table_id == "coffee_table"
+    go = validate(ParsedIntent(intent="navigate", table="Computer Table"), "Go to the Computer Table", config)
+    assert go.ok and go.command.table_id == "computer_table"
+    assert not validate(ParsedIntent(intent="navigate", table="table A"), "Go to table A", config).ok
+
+
+def test_shipped_physical_nav_config_moves_only_the_base_and_needs_confirmation(tmp_path):
+    config = load_config("config/physical_nav.yaml")
+    assert config.navigation.expected_execution_mode is ExecutionMode.PHYSICAL
+    assert config.navigation.request_execution_mode == "physical"  # a disarmed service refuses without moving
+    assert config.navigation_moves_robot and not config.adjustment_moves_robot and not config.vla_moves_robot
+    assert config.adjustment.adapter == "mock" and config.vla.adapter == "mock"
+    assert config.verification.cups_cleared == "operator" and config.verification.travel_ready == "operator"
+    # The file allows real motion, but the command line must confirm it.
+    config = config.model_copy(update={"log_dir": str(tmp_path / "logs"), "runtime_dir": str(tmp_path / "runtime")})
+    with pytest.raises(Exception, match="confirm-real-motion"):
+        RobotApplication(config)
+
+
+def test_shipped_physical_adjust_config_hands_the_wheel_port_to_the_real_alignment(tmp_path):
+    config = load_config("config/physical_adjust.yaml")
+    assert config.navigation.expected_execution_mode is ExecutionMode.PHYSICAL
+    assert config.navigation.base_handover  # the bridge must free the port before align_to_table.py opens it
+    assert config.adjustment.adapter == "align_to_table" and not config.adjustment.align_to_table.dry_run
+    assert config.navigation_moves_robot and config.adjustment_moves_robot and not config.vla_moves_robot
+    assert config.verification.cups_cleared == "operator" and config.verification.travel_ready == "operator"
+    for table in config.tables.values():
+        assert "--tag-mount" in table.adjustment_args
+    config = config.model_copy(update={"log_dir": str(tmp_path / "logs"), "runtime_dir": str(tmp_path / "runtime")})
+    with pytest.raises(Exception, match="confirm-real-motion"):
+        RobotApplication(config)
 
 
 def test_banner_names_the_service_mode_and_real_motion(tmp_path):

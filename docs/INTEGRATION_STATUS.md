@@ -152,8 +152,8 @@ Not done: any goal or cancel against the deployed service, any run in `physical`
 robot armed. The stand-in simulator in the contract test arrives after four status reads. It does not plan, drive
 or measure anything, so the test proves the HTTP contract, not navigation behaviour.
 
-The table-to-region mapping in `config/vln_sim.yaml` (`table_A` to `coffee_table`, `table_B` to
-`computer_table`) is an assumption. Confirm it with the navigation developer.
+The VLN configurations name the tables as the room-map dashboard does (`coffee_table`, `computer_table`), so
+each table id is also its region id and no mapping has to be agreed.
 
 ## Changes proposed to room-map (branch `feature/robot-app-integration`)
 
@@ -251,8 +251,7 @@ to `computer_table` the virtual robot cuts into the planner's keep-out margin ar
    alignment needs the AprilTag in the camera's view and within its range.
 8. Can `goal_reached` be measured against the target pose, so that a cleared goal (UI **STOP**, tracking toggle,
    stall give-up) is not reported as `SUCCEEDED`?
-9. Which region is which table? `config/vln_sim.yaml` assumes `table_A` is `coffee_table` and `table_B` is
-   `computer_table`.
+9. (Resolved 2026-11-24) Tables are named as in the dashboard, so no table-to-region mapping is needed.
 
 ## Missing capabilities
 
@@ -298,7 +297,7 @@ is. When a fine-tuned checkpoint exists, its training data decides the placement
 
 ## Test results
 
-`.venv/bin/python -m pytest`: **121 passed** in about 45 s (Python 3.12, 2026-11-23). One runs the 10 tests of the
+`.venv/bin/python -m pytest`: **127 passed** in about 45 s (Python 3.12, 2026-11-23). One runs the 10 tests of the
 head-less robot plugin inside the XLeRobot environment. One calls the real Ollama server and is skipped if it is
 not available. Four run the real room-map `web/nav_api.py` and are skipped if room-map or its `.venv` is missing.
 

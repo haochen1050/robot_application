@@ -138,7 +138,12 @@ def cmd_doctor(args) -> int:
          LerobotRolloutAdapter(config.vla.lerobot_rollout, Path(config.log_dir))),
     ):
         print(f"{title} - {'SELECTED' if selected else 'not selected (mock in use)'}")
-        found = adapter.preflight()
+        if isinstance(adapter, AlignToTableAdapter):
+            found = adapter.preflight(port_released_first=config.navigation.base_handover)
+            if selected and config.navigation.base_handover and not config.adjustment.align_to_table.dry_run:
+                print("  [--] wheel port: navigation frees it at RELEASE_BASE; checked again just before the alignment")
+        else:
+            found = adapter.preflight()
         if not found:
             line(True, "ready to be selected")
         for problem in found:

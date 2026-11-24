@@ -10,7 +10,7 @@
 #   fuser /dev/ttyACM0            # expect no output during ADJUST_POSE
 #
 #   .venv/bin/robot-app --config config/vln_sim_handover.yaml doctor   # read-only; base_port_held must be true
-#   .venv/bin/robot-app --config config/vln_sim_handover.yaml -v run "Pick up all cups at table A"
+#   .venv/bin/robot-app --config config/vln_sim_handover.yaml -v run "Pick up all cups at the coffee table"
 
 ollama:
   base_url: http://localhost:11434
@@ -18,12 +18,10 @@ ollama:
   timeout_s: 60
 
 tables:
-  # CHECK with the navigation developer which region is which table. The mapping below is an assumption.
-  table_A:
-    aliases: ["table a"]
+  # Named as in the room-map dashboard; each id is its region id (GET /regions).
+  coffee_table:
     navigation_region: coffee_table
-  table_B:
-    aliases: ["table b"]
+  computer_table:
     navigation_region: computer_table
 
 objects:

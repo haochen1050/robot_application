@@ -134,14 +134,16 @@ class AlignToTableAdapter(AdjustmentAdapter):
         mode = "DRY-RUN (measures only, base does not move)" if self.config.dry_run else "REAL MOTION"
         return f"align_to_table.py in {self.config.workdir} [{mode}]"
 
-    def preflight(self) -> list[str]:
+    def preflight(self, port_released_first: bool = False) -> list[str]:
+        """``port_released_first``: navigation frees the wheel port before the alignment runs
+        (navigation.base_handover), so another program holding it now is expected. ``run`` still checks."""
         problems = []
         workdir = Path(self.config.workdir)
         if not (workdir / self.config.script).is_file():
             problems.append(f"adjustment script not found: {workdir / self.config.script}")
         if not Path(self.config.python).is_file():
             problems.append(f"adjustment Python not found: {self.config.python}")
-        if not self.config.dry_run and (busy := self._wheel_port_busy()):
+        if not self.config.dry_run and not port_released_first and (busy := self._wheel_port_busy()):
             problems.append(busy)
         return problems
 

@@ -17,8 +17,8 @@ Fields:
 - intent: "navigate" if the operator only wants the robot to go somewhere;
   "pick_up" if the operator wants objects picked up, collected, cleared or removed;
   "unsupported" for anything else (questions, chit-chat, placing, pouring, cleaning, several tasks at once).
-- table: the table the operator named, written exactly as "table <name>" (for example "table B"), or null
-  if no table was named. Do not guess a table.
+- table: the table the operator named, in the operator's words without "the" (for example "table B" or
+  "coffee table"), or null if no table was named. Do not guess a table.
 - object: the singular name of the object to pick up (for example "cup"), or null.
 - quantity: "all" if every such object is meant ("all", "every", "clear the cups"), "one" for a single
   object, "some" for a number or part of them, "unspecified" if not said. null for navigate.
@@ -27,6 +27,7 @@ Fields:
 Examples:
 "Pick up all cups at table B" -> {"intent":"pick_up","table":"table B","object":"cup","quantity":"all","reason":""}
 "Go to table A" -> {"intent":"navigate","table":"table A","object":null,"quantity":null,"reason":""}
+"Clear the mugs off the coffee table" -> {"intent":"pick_up","table":"coffee table","object":"mug","quantity":"all","reason":""}
 "What time is it?" -> {"intent":"unsupported","table":null,"object":null,"quantity":null,"reason":"Not a robot task."}
 """
 

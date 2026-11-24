@@ -1,0 +1,89 @@
+# PHYSICAL NAVIGATION + REAL TABLE ALIGNMENT. Supervised only.
+#
+# Navigation drives the REAL base (room-map armed, tracking live). At the table the app asks room-map to free
+# the wheel port (RELEASE_BASE), then runs the real align_to_table.py, which moves the base in short pulses and
+# may rotate up to 360 deg to search for the tag cube. The VLA is MOCK. Cups-cleared and travel-readiness are
+# asked of the operator. room-map then takes the port back (ACQUIRE_BASE) and drives back to the start.
+#
+# Before running, as for physical_nav.yaml, plus:
+#   - room-map on feature/robot-app-integration (needs /base/release and /base/acquire)
+#   - the tag cube on the table, centre 0.3 m in from the front edge, a face toward the approach side
+#   - nothing within about 0.5 m of the table where the base could orbit
+#
+#   .venv/bin/robot-app --config config/physical_adjust.yaml doctor
+#   .venv/bin/robot-app --config config/physical_adjust.yaml --confirm-real-motion -v run "Pick up all cups at the coffee table"
+#
+# Stop: Ctrl-C here first (stops the current leg or the alignment, SIGTERM, the script stops the base);
+# dashboard STOP / power cutoff if needed.
+
+ollama:
+  base_url: http://localhost:11434
+  model: qwen3:8b
+  timeout_s: 60
+
+tables:
+  # Named as in the room-map dashboard; each id is its region id (GET /regions).
+  coffee_table:
+    navigation_region: coffee_table
+    adjustment_args: ["--tag-mount", "cube", "--tag-edge-offset", "0.3",
+                      "--table-radius", "0.3", "--keepout-radius", "0.5"]
+  computer_table:
+    navigation_region: computer_table
+    adjustment_args: ["--tag-mount", "cube", "--tag-edge-offset", "0.3",
+                      "--table-radius", "0.3", "--keepout-radius", "0.5"]
+
+objects:
+  cup:
+    aliases: ["cup", "cups", "mug", "mugs"]
+    vla_task: "pick up all the cups on the table"
+
+navigation:
+  adapter: http
+  # The run is refused (CHECK_NAVIGATION) unless GET /health reports this mode, and any operation the service
+  # runs in another mode is cancelled.
+  # The run is refused unless the service reports physical (ARM on), tracking_live and base_port_held.
+  expected_execution_mode: physical
+  # The bridge frees the wheel port for the alignment and takes it back for the return leg.
+  base_handover: true
+  ack_timeout_s: 5
+  execution_timeout_s: 600     # deadline for one leg; generous for the low real-robot speeds
+  cancel_timeout_s: 10
+  max_response_age_s: 5        # needs the service clock and this machine's clock within this margin
+  http:
+    base_url: http://localhost:8000/api/v1   # already includes /api/v1
+    poll_interval_s: 0.5
+    request_timeout_s: 5
+    submit_retries: 2          # same operation_id and identical body on every retry
+    connection_loss_timeout_s: 10
+    request_mode: expected     # expected | auto. 'expected' sends "physical": the service refuses the goal
+                               # without moving if the robot is disarmed (simulation).
+
+adjustment:
+  adapter: align_to_table
+  align_to_table:
+    workdir: /home/hche984/determ/XLeRobot/software/examples/table_alignment
+    python: /home/hche984/determ/XLeRobot/.venv/bin/python
+    args: ["--camera", "/dev/video0", "--size", "1280x720", "--fourcc", "MJPG",
+           "--port", "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14114980-if00",
+           "--no-head", "--axes", "distance,heading,lateral", "--search-direction", "cw", "--retries", "3"]
+    dry_run: false         # true = measure only, the base does not move during alignment
+    timeout_s: 240         # four attempts of up to about a minute each
+
+vla:
+  adapter: mock
+  mock:
+    outcome: completed
+    duration_s: 0.5
+
+verification:
+  cups_cleared: operator
+  travel_ready: operator
+
+recovery:
+  return_after_manipulation_failure: false
+
+safety:
+  allow_real_motion: true      # and --confirm-real-motion on the command line
+
+log_dir: logs
+runtime_dir: runtime

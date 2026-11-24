@@ -45,7 +45,7 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/robot-app doctor                              # configuration, Ollama, adapters
 .venv/bin/robot-app run "Pick up all cups at table B"   # full pipeline, everything mock
 .venv/bin/robot-app run "Go to table A"                 # navigation only
-.venv/bin/python -m pytest                              # 121 tests, no hardware
+.venv/bin/python -m pytest                              # 127 tests, no hardware
 ```
 
 `run` exits 0 on success and 1 on failure. `-v` prints every event, and each task is logged to
@@ -59,6 +59,8 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 | `config/vln_sim.yaml` | VLN service, `simulation` mode | Mock | No, as long as the robot is disarmed in the room-map UI |
 | `config/vln_sim_handover.yaml` | VLN service, `simulation` mode, with `base_handover` | Mock | No, with ARM off. Frees and retakes the real wheel port. Needs room-map `feature/robot-app-integration` and the bridge |
 | `config/adjust_bench.yaml` | Mock (robot placed at table B by hand) | Real alignment, mock VLA | Yes, the base. Needs `--confirm-real-motion` |
+| `config/physical_nav.yaml` | VLN service, `physical` mode | Mock | Yes, the base, driven by navigation. Needs ARM, live tracking and `--confirm-real-motion` |
+| `config/physical_adjust.yaml` | VLN service, `physical` mode, with `base_handover` | Real alignment, mock VLA | Yes, the base: navigation, then the alignment. Needs ARM, live tracking, the tag cube on the table and `--confirm-real-motion` |
 | `config/robot.example.yaml` | Mock (robot placed at the table by hand) | Real | Yes. Never run. Needs both real-motion switches |
 
 Real motion needs `safety.allow_real_motion: true` in the file and `--confirm-real-motion` on the command line.
@@ -161,17 +163,18 @@ The virtual robot drives; the real base must not. The base bridge is not needed.
 ```bash
 cd ~/determ/robot_application
 .venv/bin/robot-app --config config/vln_sim.yaml doctor
-.venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to table A"
-.venv/bin/robot-app --config config/vln_sim.yaml -v run "Pick up all cups at table B"
+.venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to the coffee table"
+.venv/bin/robot-app --config config/vln_sim.yaml -v run "Pick up all cups at the computer table"
 ```
 
-The table-to-region mapping in `config/vln_sim.yaml` (table A = coffee table, table B = computer table) is an
-assumption to check with the navigation developer.
+The configurations that use the VLN service name the tables as the room-map dashboard does: "coffee table"
+(`coffee_table`) and "computer table" (`computer_table`), each sent as the region of the same id. "Table A" and
+"table B" are only used by the mock and bench configurations.
 
 If the virtual robot gets stuck (it keeps switching between planning and moving), it cannot be removed, but it
 can be reset: `stop_roommap.sh` then `start_roommap.sh` puts it back at its start position. Or drive it to open
 floor with the DRIVE controls in the dashboard. On 2026-11-19 it stuck every time on the way to the computer table,
-next to a round obstacle; try table A first.
+next to a round obstacle; try the coffee table first.
 
 ### 2a+. Wheel-port handover, ARM off
 
@@ -187,7 +190,7 @@ git checkout feature/robot-app-integration
 ./start_bridge.sh                                              # second terminal
 cd ~/determ/robot_application
 .venv/bin/robot-app --config config/vln_sim_handover.yaml doctor    # base handover must be [ok]
-.venv/bin/robot-app --config config/vln_sim_handover.yaml -v run "Pick up all cups at table A"
+.venv/bin/robot-app --config config/vln_sim_handover.yaml -v run "Pick up all cups at the coffee table"
 ```
 
 Expected stages: `NAVIGATE_TO_TABLE`, `RELEASE_BASE`, the table stages, `ACQUIRE_BASE`, `RETURN_TO_START`. Return
@@ -208,25 +211,44 @@ cd ~/determ/robot_application
 
 The base moves in short pulses. Keep a hand on the power cutoff.
 
-### 2c. Physical navigation: not possible through the application yet
+### 2c. Physical navigation (supervised, never run yet)
 
-room-map's own procedure for driving the real base is:
+Only with room-map on `feature/robot-app-integration` (commits `409ad06`, `ec9b851`; not pushed), because v1.1.0
+reports a dashboard STOP as an arrival. `config/physical_nav.yaml` drives the real base; adjustment and VLA are
+mock and the clearing and travel checks are asked of the operator.
+
+Before the first run, follow room-map's procedure:
 
 1. `~/determ/room-map-v1.0.0/start_bridge.sh` in a second terminal, left open; the dashboard shows the robot
    connected.
-2. Start the camera feed and the external tracker, and check the robot's position and heading in the dashboard.
-3. Arm.
+2. Camera feed and external tracker running (both on the workstation; LIVE source
+   `http://192.168.150.159:9000`). TRACKING enabled (External); the robot's position and heading match the real
+   robot. Low speeds in ROBOT > TUNING (about 0.04 m/s, 14°/s).
+3. One short goal from the dashboard's NAVIGATE first. The v1.1.0 guide records an unresolved turning and
+   circling problem on the real base.
+4. Area clear, a hand on the power cutoff, ARM on.
 
-The application cannot run a physical pipeline with v1.1.0, for two reasons on the navigation side:
+```bash
+cd ~/determ/robot_application
+.venv/bin/robot-app --config config/physical_nav.yaml doctor      # all [ok] only with ARM on
+.venv/bin/robot-app --config config/physical_nav.yaml --confirm-real-motion -v run "Go to the coffee table"
+```
 
-- The bridge holds the wheel port for its whole run, so the alignment cannot run between the two navigation legs
-  without someone stopping and restarting the bridge.
-- Pressing STOP in the dashboard is reported to the application as an arrival.
+The run is refused unless `/health` reports `physical`, `tracking_live` and `base_port_held`. Goals are sent
+with `execution_mode: "physical"`, so a disarmed service refuses them without moving. With mock adjustment and
+VLA the bridge keeps the wheel port; set `navigation.base_handover: true` in a copy of the file to also exercise
+the handover on a "Pick up" run.
 
-Both are fixed on a local room-map branch, `feature/robot-app-integration` (commit `409ad06`, not pushed or deployed; the folder is back on `feature/vln-navigation-api`; see
-[docs/INTEGRATION_STATUS.md](docs/INTEGRATION_STATUS.md#changes-proposed-to-room-map-branch-featurerobot-app-integration)).
-With that branch deployed, set `navigation.base_handover: true`: the application then frees the wheel port at
-the table and takes it back before driving home. Restart room-map and the bridge together when deploying it.
+`config/physical_adjust.yaml` adds the real alignment between the physical legs, with `base_handover` on: at the
+table room-map frees the wheel port, `align_to_table.py` aligns to the tag cube (it may rotate up to 360 degrees
+to find it), and room-map takes the port back for the return leg. Put the cube on the table first.
+
+```bash
+.venv/bin/robot-app --config config/physical_adjust.yaml doctor
+.venv/bin/robot-app --config config/physical_adjust.yaml --confirm-real-motion -v run "Pick up all cups at the coffee table"
+```
+
+Only "pick up all <object>" is accepted; "the cup" parses as quantity one and is refused.
 
 ### Stopping
 

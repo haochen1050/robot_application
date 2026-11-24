@@ -412,6 +412,8 @@ def test_align_adapter_refuses_to_start_while_another_program_holds_the_wheel_po
         assert not result.ready and result.stopped is True and "stop_bridge.sh" in result.reason
         assert not (tmp_path / "trial.jsonl").exists()  # the script never ran
         assert any("in use" in problem for problem in adapter.preflight())
+        # With navigation.base_handover the bridge frees the port at RELEASE_BASE: expected now, checked in run().
+        assert not any("in use" in problem for problem in adapter.preflight(port_released_first=True))
         config.dry_run = True  # a dry-run never opens the wheels, so it is allowed
         assert align(tmp_path, "ready", dry_run=True).ready
     finally:

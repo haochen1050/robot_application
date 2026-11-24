@@ -5,7 +5,7 @@
 # and both verification checks are mock/simulated. See docs/USAGE.md, "Supervised simulation integration run".
 #
 #   .venv/bin/robot-app --config config/vln_sim.yaml doctor           # read-only: GET /health, GET /regions
-#   .venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to table B"
+#   .venv/bin/robot-app --config config/vln_sim.yaml -v run "Go to the computer table"
 
 ollama:
   base_url: http://localhost:11434
@@ -13,12 +13,10 @@ ollama:
   timeout_s: 60
 
 tables:
-  # CHECK with the navigation developer which region is which table. The mapping below is an assumption.
-  table_A:
-    aliases: ["table a"]
+  # Named as in the room-map dashboard; each id is its region id (GET /regions).
+  coffee_table:
     navigation_region: coffee_table
-  table_B:
-    aliases: ["table b"]
+  computer_table:
     navigation_region: computer_table
 
 objects:
