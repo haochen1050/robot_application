@@ -7,7 +7,10 @@ return to where the task started.
 It owns the command interface, the orchestration and the safety rules. Navigation, adjustment and the VLA policy
 stay in their own repositories; the application talks to each through a thin adapter.
 
-**Nothing in this repository has been run on the robot.** The default configuration moves nothing.
+**Run on the robot (supervised, 2026-11-24):** the full pipeline with physical navigation, real table alignment and
+the reverse away from the table; the VLA is still mock. See
+[docs/INTEGRATION_STATUS.md](docs/INTEGRATION_STATUS.md#physical-runs-on-the-robot-2026-11-24). The default
+configuration moves nothing.
 
 ## Repositories
 
@@ -213,7 +216,7 @@ cd ~/determ/robot_application
 
 The base moves in short pulses. Keep a hand on the power cutoff.
 
-### 2c. Physical navigation (supervised, never run yet)
+### 2c. Physical navigation (supervised)
 
 Only with room-map on `feature/robot-app-integration` (commits `409ad06`, `ec9b851`; not pushed), because v1.1.0
 reports a dashboard STOP as an arrival. `config/physical_nav.yaml` drives the real base; adjustment and VLA are

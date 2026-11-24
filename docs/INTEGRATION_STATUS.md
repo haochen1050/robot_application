@@ -1,10 +1,12 @@
 # Integration status
 
-What is actually integrated, what is simulated, and what is only proposed. Written 2026-11-16, updated 2026-11-17
-and 2026-11-19.
+What is actually integrated, what is simulated, and what is only proposed. Written 2026-11-16, updated 2026-11-17,
+2026-11-19, 2026-11-23 and 2026-11-24.
 
-**Nothing in this repository has been run on the robot.** No serial ports or cameras were attached to the
-machine during development (`/dev/ttyACM*` did not exist).
+**On 2026-11-24 the full pipeline ran on the robot with every stage real except the VLA**: physical navigation
+to the coffee table, wheel-port handover, real table alignment, the reverse away from the table, and physical
+navigation back to the start. See [Physical runs on the robot](#physical-runs-on-the-robot-2026-11-24). The VLA
+is still mock: no cup-picking policy exists.
 
 ## Summary
 
@@ -12,16 +14,57 @@ machine during development (`/dev/ttyACM*` did not exist).
 | --- | --- | --- |
 | Command parsing (Ollama + `qwen3:8b`) | **Actual** | Runs against the local Ollama server. Checked with real model calls |
 | Validation, orchestrator, task log, interlocks | **Actual** | Application code, covered by the tests |
-| Adjustment adapter | **Actual, measured on the robot** | Wraps `align_to_table.py` unchanged. On 2026-11-19 the script reached `BASE_READY` on the robot when run by hand, and a dry-run through the adapter with the same options measured the table (distance +0.8 cm, lateral -1.2 cm, heading +0.7 deg, all within tolerance). A real-motion run through the application has not been done yet |
+| Adjustment adapter | **Actual, run on the robot through the application** | Wraps `align_to_table.py` unchanged. On 2026-11-24 it reached `BASE_READY` at the coffee table inside the full pipeline, after physical navigation (8 steps, 12 s, final error 0.85 cm / 0.23 cm / 1.2 deg) |
 | VLA adapter | **Actual, started without a robot** | Wraps `lerobot-rollout`. The real command was started with the adapter's arguments: they were accepted and the model loaded, then it stopped at a gated tokenizer download, before connecting to any robot |
 | pi0.5 model | **Downloaded, loads on the GPU** | `lerobot/pi05_base`, the generic base model. Not trained for XLeRobot or for cups |
 | Head-less robot type `xlerobot_nohead` | **Actual, not run on hardware** | `plugins/lerobot_robot_xlerobot_nohead`, tested against fake motor buses only |
 | Navigation, mock adapter | **Simulated** | Still the default. Labelled as mock everywhere |
-| Navigation, HTTP adapter (VLN service, simulation mode) | **Actual, software-tested** | `navigation.adapter: http`, `config/vln_sim.yaml`. Tested against a fake service and against the real room-map `web/nav_api.py` code with a stand-in simulator. Against the deployed service only `GET /health` and `GET /regions` were sent (`doctor`, 2026-11-19). No goal has been sent to it |
-| Navigation, physical mode | **Not verified** | Configurable (`expected_execution_mode: physical`, behind the real-motion gate). Never run. See [the blockers](#physical-integration-blockers-navigation-side) |
+| Navigation, HTTP adapter (VLN service, simulation mode) | **Actual, run against the deployed service** | `navigation.adapter: http`, `config/vln_sim.yaml`, `config/vln_sim_handover.yaml`. Full simulated pipelines with capture and return on 2026-11-23 and 2026-11-24 |
+| Navigation, physical mode | **Actual, run on the robot (supervised)** | `config/physical_nav.yaml`, `config/physical_adjust.yaml`, behind the real-motion gate. Both legs of the full pipeline on 2026-11-24. Needs room-map `feature/robot-app-integration` |
+| Wheel-port handover | **Actual, run on the robot** | `RELEASE_BASE` / `ACQUIRE_BASE` through room-map's `/base/release` and `/base/acquire`; the bridge closes and reopens `/dev/ttyACM0` |
+| Back-off before the return | **Actual, run on the robot** | `BACK_OFF`: `scripts/back_off.py` reverses 0.15 m straight back (-x) with a verified stop, while the port is released, so the tray clears the table |
 | Navigation contract, start reference, handover predicate | **Implemented mapping** | Mapped onto the VLN API. See [NAVIGATION_CONTRACT.md](NAVIGATION_CONTRACT.md). The physical meaning of `control_released` is an open question |
 | Cups-cleared check | **Operator confirmation** | No repository can measure it. `simulated` mode exists for mock runs only |
 | Travel-readiness check | **Operator confirmation** | No repository can stow the arms or tell whether they are stowed |
+
+## Physical runs on the robot (2026-11-24)
+
+All supervised, with someone at the robot. Room-map `feature/robot-app-integration` deployed, external tracking
+live, ARM on, low speeds (0.04 m/s, 14 deg/s). The VLA was mock in every run; the cups-cleared and travel checks
+were answered by the operator.
+
+**Full pipeline, `config/physical_adjust.yaml`, "Pick up all cups at the coffee table":
+`task_20261124_211144_f6c44305`, SUCCESS** (simulated: VLA only).
+
+| Stage | Result | Time |
+| --- | --- | --- |
+| NAVIGATE_TO_TABLE (physical) | Arrived at `coffee_table`, stopped, start pose saved. Phases MOVING, PLANNING, TURNING once each | 91 s |
+| RELEASE_BASE | Bridge stopped the wheels and closed the port | <1 s |
+| ADJUST_POSE (real `align_to_table.py`) | `BASE_READY` in 8 steps; final error distance 0.85 cm, lateral 0.23 cm, heading 1.2 deg | 14 s |
+| VLA_PICK | Mock | |
+| VERIFY_CLEARED, PREPARE_FOR_TRAVEL | Operator: yes, yes | |
+| BACK_OFF (real) | Reversed 0.150 m in 3.00 s, stop confirmed | 3 s |
+| ACQUIRE_BASE | Bridge reopened the port | <1 s |
+| RETURN_TO_START (physical) | Back at the saved start, stopped. Phases MOVING, PLANNING, TURNING once each | 137 s |
+
+Total 4 min 20 s. No cancel, no motion block.
+
+Earlier runs that day, and what each one changed:
+
+| Run | Result | Cause and change |
+| --- | --- | --- |
+| `task_20261124_181059_5375717b`, `physical_nav.yaml`, "Go to table A" | SUCCESS, 56 s | First physical leg driven by the application |
+| `task_20261124_203335_98e086c4`, `physical_adjust.yaml` | Everything up to the return worked (alignment `BASE_READY`, back-off 0.150 m); stopped with Ctrl-C at RETURN_TO_START, stop confirmed | Near the start the robot cycled MOVING / TURNING / PLANNING for 2 min: turning on the spot to the start heading moved the tracked point out of the 0.12 m arrival circle, so it drove back in and turned again. Fixed in room-map `561737f` (the final turn holds within `face_hold_radius`, 0.30 m). `navigation.return_match_heading: false` skips the final turn if ever needed |
+| `task_20261124_204820_e342bc65`, `physical_adjust.yaml` | Stopped with Ctrl-C at NAVIGATE_TO_TABLE after 6 min, stop confirmed | The robot kept rotating and never reached the table: the external tracker's up axis was set inconsistently with the robot's. Corrected by the operator in the tracking settings |
+
+Simulated checks the same day (`config/vln_sim_handover.yaml`, ARM off): `task_20261124_202828_bcb5f778`
+passed every stage including the mock BACK_OFF between PREPARE_FOR_TRAVEL and ACQUIRE_BASE. Two things found
+on the way, both room-map behaviour in simulation mode only:
+
+- A simulation goal sent while TRACKING is live is accepted and ends at once as `UNKNOWN_END`: with tracking on,
+  the virtual robot is pinned to the tracked pose and never driven. Turn tracking off for simulated runs.
+- With LIVE on, the return can fail with `NO_PATH`: the live map carves out the robot's footprint at the virtual
+  robot, so the real robot standing at the start shows as an obstacle there. Turn LIVE off for simulated runs.
 
 ## Adjustment: the interface found
 
@@ -157,7 +200,9 @@ each table id is also its region id and no mapping has to be agreed.
 
 ## Changes proposed to room-map (branch `feature/robot-app-integration`)
 
-Made on 2026-11-23 in `~/determ/room-map-v1.0.0`, committed as `409ad06` on the local branch `feature/robot-app-integration` off `fda643e` (v1.1.0). Not pushed, not deployed: the folder is back on `feature/vln-navigation-api`, so a restart still loads v1.1.0. For the navigation developer to review.
+Branch `feature/robot-app-integration` off `fda643e` (v1.1.0), pushed to `lali995/room-map` and deployed on the
+DGX. For the navigation developer to review and merge. Commits: `409ad06` (end reasons, handover, `/health`),
+`ec9b851` (phase and sequence never go back while a goal runs), `561737f` (final-turn hold, `match_heading`).
 
 | Change | Files | Fixes |
 | --- | --- | --- |
@@ -165,7 +210,11 @@ Made on 2026-11-23 in `~/determ/room-map-v1.0.0`, committed as `409ad06` on the 
 | `POST /api/v1/base/release` and `/base/acquire`: the bridge zeroes the wheels and closes the serial port, or reopens it, and confirms. Physical goals are refused while released. Bridge option `--start-released` | `web/nav_api.py`, `web/server.py`, `robot_base/base_bridge.py` | The wheel-port conflict between the bridge and the alignment (question 3) |
 | `/health` reports `tracking_live`, `bridge_connected`, `base_port_held`. Physical `ready` also needs the bridge to hold the port | `web/nav_api.py`, `web/server.py` | `ready` true with no bridge |
 | API reference updated | `docs/NAVIGATION_API.md` | |
-| 23 tests, standard library only (room-map has no pytest): the real `SimulatorCore` headless, the API, and the bridge loop over a local WebSocket with the serial driver replaced | `tests/test_robot_app_integration.py` | |
+| Phase and sequence kept in the operation, so `sequence` never goes back while a goal runs | `web/nav_api.py` | Sequence flipping between 0 and 1 |
+| Final turn hold: once within `goal_tolerance` and turning to the goal heading, keep turning while within `face_hold_radius` (`tracking.control`, default 0.30 m) | `web/simulator_core.py` | Cycling near the saved start (2026-11-24) |
+| `SAVED_START` target accepts `"match_heading": false`: stop at the saved spot without the final turn | `web/nav_api.py` | |
+| API reference and tracking settings documented | `docs/NAVIGATION_API.md`, `docs/EXTERNAL_TRACKING.md` | |
+| 31 tests, standard library only (room-map has no pytest): the real `SimulatorCore` headless, the API, and the bridge loop over a local WebSocket with the serial driver replaced | `tests/test_robot_app_integration.py` | |
 
 The application side uses them when `navigation.base_handover: true`: stages `RELEASE_BASE` after the outbound
 leg and `ACQUIRE_BASE` before the return, and a physical `CHECK_NAVIGATION` that needs `tracking_live` and
@@ -190,13 +239,13 @@ The adapter does not solve any of these. Each needs an answer or a change on the
   the robot stalls, and whether every fault ends in `FAILED` with a measured stop. Only `NO_PATH` is defined today.
 - **Stopping thresholds.** `base_stopped` comes from `api_nav_status()`: in physical mode, the last commanded
   velocity is below 1e-4. There is no dwell time and no measured wheel or pose velocity.
-- **Arrival is not measured.** (Addressed on `feature/robot-app-integration`, not deployed.) `nav_api.py` reports `SUCCEEDED` with `goal_reached: true` whenever the goal is
+- **Arrival is not measured.** (Addressed on `feature/robot-app-integration`, deployed.) `nav_api.py` reports `SUCCEEDED` with `goal_reached: true` whenever the goal is
   cleared and the base is stopped. The UI **STOP** (`estop`), a tracking toggle and the stall give-up also clear
   the goal, so each would read as an arrival, and the application would start adjustment. Read from the code, not
   observed.
 - **Tracking age.** Readiness needs tracking to be "healthy", but no limit on pose age is visible to the
   application, and none is reported per operation.
-- **Bridge watchdog.** (`bridge_connected` added on `feature/robot-app-integration`, not deployed.) `robot_base/base_bridge.py` stops the wheels after `idle_stop` seconds without a message and
+- **Bridge watchdog.** (`bridge_connected` added on `feature/robot-app-integration`, deployed.) `robot_base/base_bridge.py` stops the wheels after `idle_stop` seconds without a message and
   reconnects after sustained silence. The service cannot see whether a bridge is connected, so `ready` can be true
   with no bridge.
 - **Saved-start invalidation.** Start references live in server memory and survive a map reload or a relocalisation
@@ -260,8 +309,8 @@ to `computer_table` the virtual robot cuts into the planner's keep-out margin ar
 | A signal that all cups are cleared | A finished rollout proves nothing | The operator is asked. Yes continues; no or no answer fails the task at `VERIFY_CLEARED` |
 | Stowing the arms, and knowing they are stowed | Driving with an arm over the table is unsafe | The operator is asked before the return. No or no answer fails at `PREPARE_FOR_TRAVEL` and the robot stays |
 | Navigation | Steps 3, 4, 10 and 11 | HTTP adapter for the VLN service, software-tested in simulation mode. The mock is still the default |
-| Start-pose capture and return | Step 2 and 10 | The service captures on `capture_start_reference` and returns on `SAVED_START`. Software-tested only |
-| Physical navigation | Driving the real base | Not verified. See the blockers above |
+| Start-pose capture and return | Step 2 and 10 | The service captures on `capture_start_reference` and returns on `SAVED_START`. Run on the robot |
+| Physical navigation | Driving the real base | Run on the robot, supervised (2026-11-24). See the blockers above for what is still unmeasured |
 | A cup-picking policy | Step 7 | Not available. The adapter takes any lerobot checkpoint |
 
 With no terminal attached, an operator question is recorded as unknown, which fails the stage.
@@ -292,8 +341,8 @@ is. When a fine-tuned checkpoint exists, its training data decides the placement
 | `XLeRobot` (adjustment, lerobot runtime) | **No files edited.** Packages were installed into its `.venv` (listed under "What is missing before a real run"). It had uncommitted changes before this work started; they were left alone |
 | VLA | Model downloaded into `models/pi05_base/`. No code |
 | Ollama (external service) | `qwen3:8b` pulled |
-| `room-map-v1.0.0` | On request (2026-11-23), commit `409ad06` on local branch `feature/robot-app-integration` (the folder is back on `feature/vln-navigation-api`): `web/nav_api.py`, `web/server.py`, `web/simulator_core.py`, `robot_base/base_bridge.py`, `docs/NAVIGATION_API.md`, new `tests/test_robot_app_integration.py`. See "Changes proposed to room-map". The deployment's own uncommitted changes (`environments/shenzhen_1023/simulator_config.json`, the launchers) were left alone. `tests/test_real_nav_api.py` takes `web/` from that branch with `git archive` into a temporary directory and runs it in a subprocess; nothing is written to room-map |
-| Deployed VLN service | `GET /health` and `GET /regions` only. No goal, no cancel, no ARM change |
+| `room-map-v1.0.0` | On request (2026-11-23, 2026-11-24), commits `409ad06`, `ec9b851`, `561737f` on branch `feature/robot-app-integration`, pushed to `lali995/room-map` and deployed: `web/nav_api.py`, `web/server.py`, `web/simulator_core.py`, `robot_base/base_bridge.py`, `docs/NAVIGATION_API.md`, new `tests/test_robot_app_integration.py`. See "Changes proposed to room-map". The deployment's own uncommitted changes (`environments/shenzhen_1023/simulator_config.json`, the launchers) were left alone. `tests/test_real_nav_api.py` takes `web/` from that branch with `git archive` into a temporary directory and runs it in a subprocess; nothing is written to room-map |
+| Deployed VLN service | Goals, cancels and handover requests sent by the application during supervised runs the operator started; simulated runs the operator asked for with ARM off. ARM, TRACKING and LIVE were only ever changed by the operator |
 
 ## Test results
 
@@ -334,5 +383,7 @@ Checked by hand, beyond the tests:
 - `robot-app --config config/vln_sim.yaml doctor` against the deployed VLN service, read-only, 2026-11-19 (see
   [Navigation: the VLN service](#navigation-the-vln-service)).
 
-Not tested: anything on hardware, a rollout past the tokenizer download, connecting to motors or cameras, a goal
-sent to the deployed navigation service, and physical navigation.
+Run on the robot: see [Physical runs on the robot](#physical-runs-on-the-robot-2026-11-24).
+
+Not tested: a rollout past the tokenizer download, the arms, the VLA on the robot, and the return after a
+failure at the table (`recovery.return_after_manipulation_failure`) on hardware.
