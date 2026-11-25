@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XLeRobot Robot Application</title>
+<style>
+:root {
+  --bg: #f7f6f2; --surface: #ffffff; --ink: #1d1f22; --muted: #5d6168; --line: #e1ded6;
+  --accent: #1f6f5c; --accent-soft: #e2f0eb; --warn: #9a5b00; --warn-soft: #fbefd9;
+  --mock: #6b5ca5; --mock-soft: #ece8f7; --real: #b23b2e; --real-soft: #f9e4e1;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15171a; --surface: #1d2024; --ink: #e8e6e1; --muted: #a2a6ad; --line: #2f3338;
+    --accent: #5cc3a6; --accent-soft: #1d3530; --warn: #e5a54a; --warn-soft: #3a2d17;
+    --mock: #a99be0; --mock-soft: #2a2540; --real: #ef7b6d; --real-soft: #3d2220;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #15171a; --surface: #1d2024; --ink: #e8e6e1; --muted: #a2a6ad; --line: #2f3338;
+  --accent: #5cc3a6; --accent-soft: #1d3530; --warn: #e5a54a; --warn-soft: #3a2d17;
+  --mock: #a99be0; --mock-soft: #2a2540; --real: #ef7b6d; --real-soft: #3d2220;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--sans); }
+main { max-width: 980px; margin: 0 auto; padding: 48px 16px 80px; }
+header { border-bottom: 1px solid var(--line); padding-bottom: 28px; margin-bottom: 36px; }
+.eyebrow { font: 600 12px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+h1 { font-size: clamp(30px, 5vw, 44px); line-height: 1.1; margin: 12px 0 14px; letter-spacing: -.02em; }
+h2 { font-size: 22px; margin: 52px 0 14px; letter-spacing: -.01em; }
+h3 { font-size: 16px; margin: 24px 0 8px; }
+p { margin: 0 0 14px; }
+.lede { font-size: 18px; color: var(--muted); max-width: 720px; }
+code { font: 13.5px var(--mono); background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+pre { font: 13px/1.5 var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+      padding: 14px 16px; overflow-x: auto; }
+pre code { background: none; padding: 0; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px; color: var(--muted); margin-top: 18px; }
+.meta b { color: var(--ink); font-weight: 600; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+.card h3 { margin: 0 0 6px; }
+.card p { margin: 0; font-size: 14.5px; color: var(--muted); }
+.card .where { font: 12px var(--mono); color: var(--accent); margin-top: 10px; word-break: break-all; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: none; }
+.tag { display: inline-block; font: 600 11px/1 var(--mono); padding: 4px 7px; border-radius: 999px; white-space: nowrap; }
+.tag.real { background: var(--real-soft); color: var(--real); }
+.tag.mock { background: var(--mock-soft); color: var(--mock); }
+.tag.op { background: var(--warn-soft); color: var(--warn); }
+.tag.ok { background: var(--accent-soft); color: var(--accent); }
+ol.stages { list-style: none; padding: 0; margin: 0; counter-reset: s; display: grid; gap: 8px; }
+ol.stages li { counter-increment: s; display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: start;
+               background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+ol.stages li::before { content: counter(s); font: 600 13px/26px var(--mono); text-align: center; width: 26px; height: 26px;
+                       border-radius: 50%; background: var(--accent-soft); color: var(--accent); }
+ol.stages b { font-family: var(--mono); font-size: 13.5px; }
+ol.stages span.d { display: block; color: var(--muted); font-size: 14px; }
+.leg { font: 600 11px/1 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 18px 0 8px; }
+.callout { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 16px 0; }
+ul.rules { padding-left: 20px; } ul.rules li { margin-bottom: 6px; }
+svg text { font-family: var(--sans); fill: var(--ink); }
+svg .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+svg .box.app { stroke: var(--accent); stroke-width: 2; }
+svg .sub { fill: var(--muted); font-size: 11px; }
+svg .arrow { stroke: var(--muted); stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+svg .lbl { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
+.diagram { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow-x: auto; }
+.diagram svg { display: block; min-width: 640px; width: 100%; height: auto; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 16px 0; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.stat .v { font-size: 24px; font-weight: 650; letter-spacing: -.01em; }
+.stat .k { font-size: 13px; color: var(--muted); }
+footer { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <div class="eyebrow">XLeRobot · robot_application</div>
+  <h1>From a spoken task to a cleared table and back</h1>
+  <p class="lede">The robot application takes a command such as <em>"Pick up all cups at the coffee table"</em>,
+  drives the XLeRobot to the table, lines the base up with it, runs the manipulation policy, backs away
+  and returns to where it started. It owns the command interface, the orchestration and the safety rules.
+  Navigation, alignment and the VLA policy stay in their own repositories, and the application talks to each
+  of them through a thin adapter.</p>
+  <div class="meta">
+    <span><b>Branch</b> robot-application</span>
+    <span><b>Language</b> Python 3.12</span>
+    <span><b>Tests</b> 137, no hardware</span>
+    <span><b>First full physical run</b> 2026-11-24</span>
+  </div>
+</header>
+
+<h2>How it fits together</h2>
+<div class="diagram">
+<svg viewBox="0 0 900 330" role="img" aria-label="Architecture: the robot application in the centre talks to Ollama, room-map navigation, the alignment script, the VLA rollout and the operator">
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="currentColor" style="color:var(--muted)"/></marker></defs>
+  <rect class="box" x="20" y="20" width="170" height="60" rx="8"/>
+  <text x="105" y="46" text-anchor="middle" font-weight="600">Operator</text>
+  <text x="105" y="64" text-anchor="middle" class="sub">command · yes/no checks</text>
+
+  <rect class="box app" x="330" y="120" width="240" height="90" rx="10"/>
+  <text x="450" y="152" text-anchor="middle" font-weight="700">robot-app</text>
+  <text x="450" y="172" text-anchor="middle" class="sub">parser · validation · orchestrator</text>
+  <text x="450" y="189" text-anchor="middle" class="sub">interlocks · task log</text>
+
+  <rect class="box" x="710" y="20" width="170" height="60" rx="8"/>
+  <text x="795" y="46" text-anchor="middle" font-weight="600">Ollama</text>
+  <text x="795" y="64" text-anchor="middle" class="sub">qwen3:8b, parsing only</text>
+
+  <rect class="box" x="20" y="240" width="200" height="70" rx="8"/>
+  <text x="120" y="266" text-anchor="middle" font-weight="600">room-map VLN API</text>
+  <text x="120" y="284" text-anchor="middle" class="sub">:8000/api/v1 · tracking · wheels</text>
+  <text x="120" y="299" text-anchor="middle" class="sub">navigate · release / acquire base</text>
+
+  <rect class="box" x="250" y="250" width="190" height="60" rx="8"/>
+  <text x="345" y="276" text-anchor="middle" font-weight="600">align_to_table.py</text>
+  <text x="345" y="294" text-anchor="middle" class="sub">AprilTag cube · base alignment</text>
+
+  <rect class="box" x="470" y="250" width="190" height="60" rx="8"/>
+  <text x="565" y="276" text-anchor="middle" font-weight="600">back_off.py</text>
+  <text x="565" y="294" text-anchor="middle" class="sub">0.15 m straight back</text>
+
+  <rect class="box" x="690" y="240" width="190" height="70" rx="8"/>
+  <text x="785" y="266" text-anchor="middle" font-weight="600">lerobot-rollout</text>
+  <text x="785" y="284" text-anchor="middle" class="sub">VLA policy (pi0.5)</text>
+  <text x="785" y="299" text-anchor="middle" class="sub">mock for now</text>
+
+  <path class="arrow" d="M190,60 C270,60 330,100 380,120"/>
+  <path class="arrow" d="M570,140 C640,110 690,80 710,60"/>
+  <path class="arrow" d="M340,210 C260,230 200,232 160,240"/>
+  <path class="arrow" d="M410,210 L360,250"/>
+  <path class="arrow" d="M490,210 L545,250"/>
+  <path class="arrow" d="M560,210 C640,230 720,232 760,240"/>
+  <text x="205" y="102" class="lbl">CLI</text>
+  <text x="640" y="98" class="lbl">HTTP</text>
+  <text x="210" y="222" class="lbl">HTTP</text>
+  <text x="330" y="236" class="lbl">subprocess</text>
+  <text x="530" y="236" class="lbl">subprocess</text>
+  <text x="700" y="222" class="lbl">subprocess</text>
+</svg>
+</div>
+
+<h2>The parts</h2>
+<div class="cards">
+  <div class="card"><h3>Application</h3><p>Commands, parsing, validation, the stage machine, adapters, configuration and per-task logs.</p>
+    <div class="where">~/determ/robot_application</div></div>
+  <div class="card"><h3>Navigation</h3><p>room-map's VLN API: regions, goals, saved start pose, wheel-port handover. Simulation or physical, chosen by ARM in its UI.</p>
+    <div class="where">~/determ/room-map-v1.0.0 · feature/robot-app-integration</div></div>
+  <div class="card"><h3>Adjustment</h3><p>Lines the base up with the table from an AprilTag cube: distance, heading and lateral offset.</p>
+    <div class="where">XLeRobot/software/examples/table_alignment</div></div>
+  <div class="card"><h3>VLA</h3><p><code>lerobot-rollout</code> with pi0.5 and a head-less robot type. The model is generic and not trained to pick up cups.</p>
+    <div class="where">XLeRobot/.venv · models/pi05_base</div></div>
+  <div class="card"><h3>Parsing</h3><p>Qwen3 8B through a local Ollama server turns free text into a typed command. It is used for nothing else.</p>
+    <div class="where">ollama · qwen3:8b</div></div>
+</div>
+
+<h2>The pipeline</h2>
+<p>For <code>Pick up all cups at the coffee table</code>. A navigation-only command such as
+<code>Go to the computer table</code> stops after the first leg.</p>
+
+<div class="leg">Outbound</div>
+<ol class="stages">
+  <li><div><b>PARSE &amp; VALIDATE</b><span class="d">Qwen3 parses the text. Only "pick up all &lt;object&gt;" at a known table is accepted.</span></div><span class="tag ok">software</span></li>
+  <li><div><b>CHECK NAVIGATION</b><span class="d">Service ready, in the expected execution mode, knows the region (read from <code>GET /regions</code>).</span></div><span class="tag ok">software</span></li>
+  <li><div><b>NAVIGATE_TO_TABLE</b><span class="d">Captures the start pose, then drives. Hands over only when succeeded, goal reached, base stopped and control released.</span></div><span class="tag real">real</span></li>
+  <li><div><b>RELEASE_BASE</b><span class="d">room-map stops the wheels and closes the wheel serial port so the other scripts can use it.</span></div><span class="tag real">real</span></li>
+</ol>
+<div class="leg">At the table</div>
+<ol class="stages" style="counter-reset: s 4">
+  <li><div><b>ADJUST_POSE</b><span class="d"><code>align_to_table.py</code> until <code>BASE_READY</code>, with the stop confirmed.</span></div><span class="tag real">real</span></li>
+  <li><div><b>VLA_PICK</b><span class="d">Runs the policy rollout. A finished rollout is not taken as success.</span></div><span class="tag mock">mock</span></li>
+  <li><div><b>VERIFY_CLEARED</b><span class="d">The operator confirms every cup is gone. No repository can measure it.</span></div><span class="tag op">operator</span></li>
+  <li><div><b>PREPARE_FOR_TRAVEL</b><span class="d">The operator confirms the arms are stowed and that it is safe to reverse and drive.</span></div><span class="tag op">operator</span></li>
+</ol>
+<div class="leg">Return</div>
+<ol class="stages" style="counter-reset: s 8">
+  <li><div><b>BACK_OFF</b><span class="d">Reverses 0.15 m straight back at 0.05 m/s and verifies the stop, so the tray clears the table before the robot turns.</span></div><span class="tag real">real</span></li>
+  <li><div><b>ACQUIRE_BASE</b><span class="d">room-map reopens the wheel port.</span></div><span class="tag real">real</span></li>
+  <li><div><b>RETURN_TO_START</b><span class="d">Drives to the start pose saved for this task, never a fixed "home" region.</span></div><span class="tag real">real</span></li>
+  <li><div><b>REPORT</b><span class="d">Success only when every stage passed. Any other outcome names the stage that failed and why.</span></div><span class="tag ok">software</span></li>
+</ol>
+
+<h2>First full physical run</h2>
+<p><code>config/physical_adjust.yaml</code>, task <code>task_20261124_211144_f6c44305</code>, supervised with
+someone at the robot. Everything except the VLA was real.</p>
+<div class="stats">
+  <div class="stat"><div class="v">4 min 20 s</div><div class="k">end to end</div></div>
+  <div class="stat"><div class="v">91 s</div><div class="k">outbound leg</div></div>
+  <div class="stat"><div class="v">8 steps</div><div class="k">alignment to BASE_READY</div></div>
+  <div class="stat"><div class="v">0.85 cm · 1.2°</div><div class="k">final distance / heading error</div></div>
+  <div class="stat"><div class="v">0.150 m</div><div class="k">back-off in 3.00 s</div></div>
+  <div class="stat"><div class="v">137 s</div><div class="k">return leg</div></div>
+</div>
+<p>Getting there took two fixes found on the robot the same day:</p>
+<ul class="rules">
+  <li><b>Cycling at the start pose.</b> Turning on the spot to the start heading pushed the tracked point out of
+  the 0.12 m arrival circle, so the robot drove back in and turned again. room-map now holds the final turn
+  within a 0.30 m <code>face_hold_radius</code>. <code>navigation.return_match_heading: false</code> skips that turn if it is ever needed.</li>
+  <li><b>Endless rotation on the way out.</b> The external tracker's up axis did not match the robot's. The operator
+  corrected it in the tracking settings.</li>
+</ul>
+
+<h2>Safety model</h2>
+<div class="callout">The default configuration moves nothing. Real motion needs <code>safety.allow_real_motion: true</code>
+in the config <em>and</em> <code>--confirm-real-motion</code> on the command line.</div>
+<ul class="rules">
+  <li>A leg counts as done only when <code>SUCCEEDED</code>, <code>goal_reached</code>, <code>base_stopped</code> and <code>control_released</code> are all true. A missing value counts as unknown, never as true.</li>
+  <li>A timeout or a lost connection is never read as "stopped". The application requests a cancel and waits until the stop is confirmed.</li>
+  <li>An unconfirmed stop sets a persistent motion block. No task starts until <code>robot-app clear-motion-block</code> is run after checking the robot.</li>
+  <li>Goals carry the expected execution mode. If the mode changes during a task, the leg is cancelled and every later stage is blocked. With simulated navigation, real alignment or VLA stages are refused.</li>
+  <li>Manipulation is never retried automatically. After a failure at the table, the robot stays there unless recovery is configured and the operator confirms it is ready to travel.</li>
+  <li>Only one task runs at a time, even across processes. The application never starts or stops Ollama or room-map, and never changes ARM.</li>
+  <li>The back-off script refuses more than 0.30 m or more than 0.08 m/s, and it stops the base even on Ctrl-C or SIGTERM.</li>
+</ul>
+
+<h2>Configurations</h2>
+<div class="table-wrap"><table>
+  <tr><th>File</th><th>Navigation</th><th>Alignment / VLA</th><th>Moves the robot</th></tr>
+  <tr><td><code>default.yaml</code></td><td>Mock</td><td>Mock / mock</td><td><span class="tag ok">no</span></td></tr>
+  <tr><td><code>vln_sim.yaml</code></td><td>VLN, simulation</td><td>Mock / mock</td><td><span class="tag ok">no</span> with ARM off</td></tr>
+  <tr><td><code>vln_sim_handover.yaml</code></td><td>VLN, simulation, port handover, mock back-off</td><td>Mock / mock</td><td><span class="tag ok">no</span> with ARM off</td></tr>
+  <tr><td><code>adjust_bench.yaml</code></td><td>Mock (robot placed by hand)</td><td>Real / mock</td><td><span class="tag real">base</span></td></tr>
+  <tr><td><code>physical_nav.yaml</code></td><td>VLN, physical</td><td>Mock / mock</td><td><span class="tag real">base</span></td></tr>
+  <tr><td><code>physical_adjust.yaml</code></td><td>VLN, physical, port handover, real back-off</td><td>Real / mock</td><td><span class="tag real">base</span></td></tr>
+  <tr><td><code>robot.example.yaml</code></td><td>Mock</td><td>Real / real</td><td><span class="tag real">base + arms</span> never run</td></tr>
+</table></div>
+
+<h2>Running it</h2>
+<pre><code>cd ~/determ/robot_application
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[dev]"
+
+.venv/bin/robot-app doctor                                  # config, Ollama, adapters
+.venv/bin/robot-app run "Pick up all cups at the coffee table"   # all mock
+.venv/bin/python -m pytest                                  # 137 tests
+
+# supervised, on the robot (ARM on, tracking live, tag cube on the table)
+.venv/bin/robot-app --config config/physical_adjust.yaml --confirm-real-motion -v \
+    run "Pick up all cups at the coffee table"</code></pre>
+<p><code>run</code> exits 0 on success and 1 on failure. Each task is logged to <code>logs/tasks/&lt;task_id&gt;.jsonl</code>.</p>
+
+<h2>Status and what is left</h2>
+<div class="table-wrap"><table>
+  <tr><th>Part</th><th>Status</th></tr>
+  <tr><td>Parsing, validation, orchestrator, interlocks</td><td><span class="tag ok">working</span> covered by tests</td></tr>
+  <tr><td>Physical navigation, both legs</td><td><span class="tag ok">run on robot</span> supervised, low speed</td></tr>
+  <tr><td>Wheel-port handover and back-off</td><td><span class="tag ok">run on robot</span></td></tr>
+  <tr><td>Table alignment</td><td><span class="tag ok">run on robot</span> coffee table. Computer table not yet tried; it may need different shape options</td></tr>
+  <tr><td>VLA adapter</td><td><span class="tag mock">mock in runs</span> real command loads pi0.5 and then stops at a gated tokenizer download. Never connected to the robot</td></tr>
+  <tr><td>Cup-picking policy</td><td><span class="tag real">missing</span> needs a fine-tuned checkpoint. Where the cups end up depends on its training data</td></tr>
+  <tr><td>Cups-cleared and arms-stowed checks</td><td><span class="tag op">operator</span> no sensor-based signal exists</td></tr>
+</table></div>
+<h3>Open room-map items (simulation mode)</h3>
+<ul class="rules">
+  <li>A simulation goal sent while tracking is live is accepted and ends at once as <code>UNKNOWN_END</code>.</li>
+  <li>With LIVE on, the live-map cutout follows the virtual robot, so the real robot can block the return (<code>NO_PATH</code>).</li>
+  <li>Stop-and-go replanning during simulated legs.</li>
+</ul>
+
+<footer>Sources: <code>README.md</code>, <code>docs/INTEGRATION_STATUS.md</code>, <code>docs/NAVIGATION_CONTRACT.md</code>, <code>docs/USAGE.md</code>. Generated 2026-11-25.</footer>
+</main>
+</body>
+</html>
